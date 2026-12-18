@@ -66,6 +66,48 @@ function cmPrice(card) {
 // Cardmarket listet Produkte unter englischem Namen – deshalb mit englischem Namen suchen
 const cmLink = enName => cmSearch(enName);
 
+// ---------- Ersatzbilder & Logos ----------
+// Fehlt ein Bild/Logo in der gewählten Sprache, nehmen wir es aus einer anderen Sprache (TCGdex: en, fr, it, es).
+const ALT = ['en', 'fr', 'it', 'es'];
+let LOGOS = load('kb2-logos', { t: 0, m: {} });
+async function loadLogos() {
+  if (Date.now() - LOGOS.t < 7 * 864e5 && Object.keys(LOGOS.m).length) return;
+  const m = {};
+  for (const l of ['es', 'it', 'fr', 'en']) { const r = await api(`${l}/sets`).catch(() => []); (r || []).forEach(x => { if (x.logo) m[x.id] = x.logo; }); }
+  LOGOS = { t: Date.now(), m }; save('kb2-logos', LOGOS); render(); if (setsCache.length && !currentSet) renderSetList();
+}
+const initials = n => String(n || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean).map(w => /^\d+$/.test(w) ? w : w[0]).join('').slice(0, 4).toUpperCase();
+function setLogo(id, own, name, cls = '') {
+  const u = own || LOGOS.m[id];
+  const badge = `<span class="sbadge ${cls}" title="${esc(name)}">${esc(initials(name))}</span>`;
+  return u ? `<img class="${cls}" src="${esc(logo(u))}" alt="" loading="lazy" data-badge="${esc(initials(name))}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:('sbadge '+this.className).trim(),textContent:this.dataset.badge}))">` : badge;
+}
+let IMGS = load('kb2-imgs', {});
+const imgQueue = []; let imgBusy = 0;
+async function altImg(lang, cardId) {
+  // gefundene Bilder bleiben gemerkt; „kein Bild“ wird nach 3 Tagen erneut geprüft
+  if (IMGS[cardId] || (cardId in IMGS && Date.now() - (IMGS['~' + cardId] || 0) < 3 * 864e5)) return IMGS[cardId];
+  let u = '';
+  for (const l of [...new Set([lang, ...ALT])].filter(l => l !== 'ja')) {
+    const c = await getCard(l, cardId).catch(() => null);
+    if (c?.image) { u = c.image; break; }
+  }
+  IMGS[cardId] = u; if (!u) IMGS['~' + cardId] = Date.now(); else delete IMGS['~' + cardId]; save('kb2-imgs', IMGS);
+  // gespeicherte Karten ohne Bild gleich mit reparieren
+  let fixed = false; items.forEach(it => { if (it.cardId === cardId && !it.img && u) { it.img = u; fixed = true; } });
+  if (fixed) save(K.items, items);
+  return u;
+}
+function pump() {
+  while (imgBusy < 4 && imgQueue.length) {
+    const el = imgQueue.shift(); imgBusy++;
+    altImg(el.dataset.lang, el.dataset.need2).then(u => { if (u) el.insertAdjacentHTML('beforeend', `<img src="${esc(img(u))}" alt="" onerror="this.remove()">`); })
+      .finally(() => { imgBusy--; pump(); });
+  }
+}
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && e.target.dataset.need) { io.unobserve(e.target); imgQueue.push(e.target); e.target.dataset.need2 = e.target.dataset.need; e.target.removeAttribute('data-need'); pump(); } }), { rootMargin: '300px' });
+function hydrate(root) { root.querySelectorAll('.art[data-need]').forEach(el => { if (IMGS[el.dataset.need]) { el.insertAdjacentHTML('beforeend', `<img src="${esc(img(IMGS[el.dataset.need]))}" alt="" onerror="this.remove()">`); el.removeAttribute('data-need'); } else io.observe(el); }); }
+
 // ---------- Hilfen ----------
 const kindOf = c => c.kind === 'sealed' ? 'sealed' : 'card';
 const val = c => (+c.price || 0) * (+c.qty || 1);
@@ -87,6 +129,9 @@ function tab(t) {
   if (t === 'suche') setTimeout(() => $('sq').focus(), 50);
   if (t === 'wert') drawChart();
   if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+  // war man weit unten, springt der neue Reiter an den Anfang (Leiste bleibt oben sichtbar)
+  const top = document.querySelector('header').offsetHeight + (parseFloat(getComputedStyle($('navbar')).marginTop) || 0);
+  if (window.scrollY > top) window.scrollTo({ top });
 }
 document.querySelectorAll('[role=tab]').forEach(b => b.onclick = () => tab(b.dataset.t));
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) tab(g.dataset.go); });
@@ -96,9 +141,10 @@ document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { kindF = b
 // ---------- Kachel ----------
 function tile(c, { miss = false, q = 0 } = {}) {
   const s = kindOf(c) === 'sealed';
-  const src = s ? '' : img(c.img);
+  const src = s ? '' : img(c.img || IMGS[c.cardId]);
+  const need = !s && !src && c.cardId && c.lang !== 'ja';
   return `<button class="pc ${miss ? 'miss' : ''}" data-open="${esc(c.id)}" data-lang="${esc(c.lang || '')}" data-card="${esc(c.cardId || '')}">
-   <div class="art">${s ? BOX : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
+   <div class="art"${need ? ` data-need="${esc(c.cardId)}" data-lang="${esc(c.lang)}"` : ''}>${s ? BOX : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
     ${c.lang ? `<span class="tag l">${esc(c.lang.toUpperCase())}</span>` : ''}${(q || +c.qty) > 1 ? `<span class="tag q">×${q || +c.qty}</span>` : ''}</div>
    <div class="info"><div class="nm">${esc(c.name)}</div><div class="meta"><span>${esc(s ? (c.ptype || 'Sealed') : (c.localId || ''))}</span>${miss ? '' : `<span class="val">${c.price ? eur(c.price) : '–'}</span>`}</div></div></button>`;
 }
@@ -140,7 +186,7 @@ function renderColl() {
     const uniq = new Set(cardsIn.map(c => c.cardId)).size;
     const setId = s.cs.find(c => c.setId)?.setId;
     return `<details class="set" open><summary>
-      ${s.logo ? `<img class="logo" src="${esc(logo(s.logo))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span></span>'}
+      ${setLogo(s.cs.find(c => c.setId)?.setId, s.logo, s.name, 'logo')}
       <h3>${esc(s.name)} <span class="lang">${esc((s.lang || '?').toUpperCase())}</span></h3><span class="sv">${eur(total(s.cs))}</span>
       <span class="sm">${s.rel ? `<span>Erschienen ${esc(relTxt(s.rel))}</span>` : ''}<span>${count(cardsIn)} Karten${sealIn.length ? ' · ' + count(sealIn) + ' Sealed' : ''}</span>
       ${s.official ? `<span>${uniq} / ${s.official} im Set</span><span class="prog"><i style="width:${Math.min(100, uniq / s.official * 100)}%"></i></span>` : ''}
@@ -199,7 +245,7 @@ function renderSetList() {
   $('setList').innerHTML = l.map(s => {
     const have = new Set(items.filter(c => c.lang === lang && c.setId === s.id).map(c => c.cardId)).size;
     const off = s.cardCount?.official || 0;
-    return `<button class="st" data-set="${esc(s.id)}" data-setlang="${esc(lang)}">${s.logo ? `<img src="${esc(logo(s.logo))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span></span>'}
+    return `<button class="st" data-set="${esc(s.id)}" data-setlang="${esc(lang)}">${setLogo(s.id, s.logo, s.name)}
       <span><b>${esc(s.name)}</b><span>${have ? `${have} / ${off || '?'} gesammelt` : `${off || s.cardCount?.total || '?'} Karten`}</span>${have && off ? `<span class="prog"><i style="width:${Math.min(100, have / off * 100)}%"></i></span>` : ''}</span></button>`;
   }).join('') || '<p class="note">Keine Sets gefunden.</p>';
 }
@@ -224,10 +270,10 @@ function renderSetView() {
   const have = new Set(items.filter(c => c.lang === lang && c.setId === s.id).map(c => c.cardId));
   const off = s.cardCount?.official || cards.length;
   const shown = onlyMissing ? cards.filter(c => !have.has(c.id)) : cards;
-  $('setView').innerHTML = `<div class="vhead"><div class="t">${s.logo ? `<img src="${esc(logo(s.logo))}" alt="" onerror="this.remove()">` : ''}<div><h2 style="margin:0">${esc(s.name)}</h2>
+  $('setView').innerHTML = `<div class="vhead"><div class="t">${setLogo(s.id, s.logo, s.name)}<div><h2 style="margin:0">${esc(s.name)}</h2>
     <div class="note">${s.releaseDate ? 'Erschienen ' + esc(relTxt(s.releaseDate)) + ' · ' : ''}${have.size} / ${off} gesammelt${cards.length > off ? ` (+${cards.length - off} Secret)` : ''}</div></div></div>
     <div class="act" style="margin:0"><div class="seg"><button aria-pressed="${!onlyMissing}" id="vAll">Alle</button><button aria-pressed="${onlyMissing}" id="vMiss">Fehlende</button></div><button class="ghost" id="backSets">Alle Sets</button></div></div>
-    <div class="grid">${shown.map(c => { const o = owned(lang, c.id); return tile({ id: '', name: c.name, img: c.image || (lang !== 'ja' && s.serie?.id ? `https://assets.tcgdex.net/en/${s.serie.id}/${s.id}/${c.localId}` : ''), localId: c.localId, lang, cardId: c.id, price: o[0]?.price }, { miss: !o.length, q: count(o) }); }).join('')}</div>`;
+    <div class="grid">${shown.map(c => { const o = owned(lang, c.id); return tile({ id: '', name: c.name, img: c.image, localId: c.localId, lang, cardId: c.id, price: o[0]?.price }, { miss: !o.length, q: count(o) }); }).join('')}</div>`;
   $('backSets').onclick = () => { currentSet = null; $('setView').hidden = true; $('setList').hidden = false; $('setQ').parentElement.hidden = false; renderSetList(); };
   $('vAll').onclick = () => { onlyMissing = false; renderSetView(); };
   $('vMiss').onclick = () => { onlyMissing = true; renderSetView(); };
@@ -377,12 +423,13 @@ async function openCard(lang, cardId, item) {
   try { [card, en] = await Promise.all([getCard(lang, cardId), lang === 'en' || lang === 'ja' ? null : getCard('en', cardId).catch(() => null)]); } catch (e) { }
   if (lang === 'en') en = card;
   if (!card && !item) { body.innerHTML = '<div><p>Karte konnte nicht geladen werden.</p><button class="ghost" id="dClose">Schließen</button></div>'; $('dClose').onclick = () => $('dlg').close(); return; }
+  const bigSrc = card?.image || en?.image || item?.img || (lang !== 'ja' ? await altImg(lang, cardId) : '');
   const name = card?.name || item.name, setName = card?.set?.name || item?.setName || '';
   const mine = owned(lang, cardId);
   const p = cmPrice(card);
   const cm = card ? cmLink(en?.name || name) : (item.cm || cmSearch(name));
   const cur = item || mine[0];
-  body.innerHTML = `<div>${card?.image || en?.image || item?.img ? `<img class="big" src="${esc(img(card?.image || en?.image || item.img, 'high'))}" alt="${esc(name)}" onerror="this.remove()">` : ''}</div>
+  body.innerHTML = `<div>${bigSrc ? `<img class="big" src="${esc(img(bigSrc, 'high'))}" alt="${esc(name)}" onerror="this.remove()">` : ''}</div>
    <div><h2>${esc(name)}</h2>
     <p class="note">${[setName, (card?.localId || item?.localId) && '#' + (card?.localId || item?.localId), card?.rarity, LANGS[lang]].filter(Boolean).map(esc).join(' · ')}</p>
     <p>${p ? `Cardmarket: <b class="num" style="color:var(--acc)">${eur(p.v)}</b> <span class="note">${p.d ? '· Stand ' + esc(p.d.split('-').reverse().join('.')) : ''}</span>` : '<span class="note">Kein Cardmarket-Preis in der Datenbank – bitte selbst eintragen.</span>'}</p>
@@ -403,7 +450,7 @@ async function openCard(lang, cardId, item) {
     let setInfo = null;
     if (card?.set?.id) { try { setInfo = await getSet(lang, card.set.id); } catch (e) { } }
     const base = {
-      kind: 'card', lang, cardId, name, localId: card?.localId || cur?.localId || '', img: card?.image || en?.image || cur?.img || '', rarity: card?.rarity || cur?.rarity || '',
+      kind: 'card', lang, cardId, name, localId: card?.localId || cur?.localId || '', img: bigSrc || cur?.img || '', rarity: card?.rarity || cur?.rarity || '',
       setId: card?.set?.id || cur?.setId || '', setName, setLogo: card?.set?.logo || setInfo?.logo || cur?.setLogo || '',
       rel: (setInfo?.releaseDate || cur?.rel || '').slice(0, 10), official: setInfo?.cardCount?.official || card?.set?.cardCount?.official || cur?.official || 0,
       qty: Math.max(1, parseInt($('dQty').value) || 1), cond: $('dCond').value, price: Math.max(0, parseFloat($('dPrice').value) || 0), cm,
@@ -470,6 +517,9 @@ $('imp').onchange = async e => {
 
 // ---------- Start ----------
 render();
+new MutationObserver(() => hydrate(document.body)).observe(document.querySelector('main'), { childList: true, subtree: true });
+hydrate(document.body);
+loadLogos();
 const start = location.hash.slice(1);
 if (document.getElementById('p-' + start)) tab(start);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
