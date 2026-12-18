@@ -157,6 +157,12 @@ function hydrate(root) { root.querySelectorAll('.art[data-need]').forEach(el => 
 
 // ---------- Hilfen ----------
 const kindOf = c => c.kind === 'sealed' ? 'sealed' : 'card';
+// Gegradete Karten: Firma + Note, Wert immer selbst eingetragen (keine freie Preisdatenbank für Slabs)
+const GRADERS = ['PSA', 'BGS (Beckett)', 'CGC', 'TAG', 'ACE', 'SGC', 'Andere'];
+const GRADES = ['10', '9.5', '9', '8.5', '8', '7.5', '7', '6.5', '6', '5.5', '5', '4.5', '4', '3.5', '3', '2.5', '2', '1.5', '1'];
+const isGraded = c => kindOf(c) === 'card' && !!c.grader;
+const gradeTxt = c => isGraded(c) ? `${String(c.grader).replace(/ \(.*\)/, '')} ${String(c.grade || '').replace('.', ',')}`.trim() : '';
+const ebaySold = q => 'https://www.ebay.de/sch/i.html?LH_Sold=1&LH_Complete=1&_nkw=' + encodeURIComponent(q);
 const val = c => (+c.price || 0) * (+c.qty || 1);
 const total = l => l.reduce((s, c) => s + val(c), 0);
 const count = l => l.reduce((s, c) => s + (+c.qty || 1), 0);
@@ -238,7 +244,7 @@ function tile(c, { miss = false, q = 0 } = {}) {
   const need = !s && !src && c.cardId;
   return `<button class="pc ${miss ? 'miss' : ''}" data-open="${esc(c.id)}" data-lang="${esc(c.lang || '')}" data-card="${esc(c.cardId || '')}">
    <div class="art"${need ? ` data-need="${esc(c.cardId)}" data-lang="${esc(c.lang)}"` : ''}>${s ? sealArt(c) + (c.photo ? `<img data-photo="${esc(c.id)}" alt="${esc(c.name)}">` : '') : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
-    ${c.lang ? `<span class="tag l">${esc(c.lang.toUpperCase())}</span>` : ''}${(q || +c.qty) > 1 ? `<span class="tag q">×${q || +c.qty}</span>` : ''}</div>
+    ${!s && c.photo ? `<img data-photo="${esc(c.id)}" alt="${esc(c.name)}">` : ''}${c.lang ? `<span class="tag l">${esc(c.lang.toUpperCase())}</span>` : ''}${isGraded(c) ? `<span class="tag g">${esc(gradeTxt(c))}</span>` : ''}${(q || +c.qty) > 1 ? `<span class="tag q">×${q || +c.qty}</span>` : ''}</div>
    <div class="info"><div class="nm">${esc(c.name)}</div><div class="meta"><span>${esc(s ? (c.ptype || 'Sealed') : (c.localId || ''))}</span>${miss ? '' : `<span class="val">${c.price ? eur(c.price) : '–'}</span>`}</div></div></button>`;
 }
 
@@ -263,7 +269,7 @@ function render() {
 function renderColl() {
   const q = $('q').value.toLowerCase(), fl = $('fLang').value, so = $('sort').value;
   if (!items.length) { $('coll').innerHTML = `<div class="empty"><p>Deine Sammlung ist noch leer.</p><div class="act" style="justify-content:center;margin:0"><button class="sun" data-go="suche">Karte hinzufügen</button><button class="ghost" data-go="sealed">Sealed-Produkt hinzufügen</button><button class="ghost" data-go="sets">Sets durchstöbern</button></div></div>`; return; }
-  const g = items.filter(c => (!kindF || kindOf(c) === kindF) && (!fl || c.lang === fl) && (!q || [c.name, c.setName, c.localId, c.ptype].join(' ').toLowerCase().includes(q)));
+  const g = items.filter(c => (!kindF || (kindF === 'graded' ? isGraded(c) : kindOf(c) === kindF)) && (!fl || c.lang === fl) && (!q || [c.name, c.setName, c.localId, c.ptype].join(' ').toLowerCase().includes(q)));
   const groups = {};
   g.forEach(c => { const k = (c.lang || '') + '|' + (c.setId || c.setName || 'Ohne Set'); (groups[k] = groups[k] || []).push(c); });
   const ent = Object.entries(groups).map(([k, cs]) => {
@@ -272,7 +278,7 @@ function renderColl() {
   });
   ent.sort(so === 'name' ? (a, b) => a.name.localeCompare(b.name) : so === 'val' ? (a, b) => total(b.cs) - total(a.cs) :
     (a, b) => { if (!a.rel !== !b.rel) return a.rel ? -1 : 1; return so === 'old' ? a.rel.localeCompare(b.rel) : b.rel.localeCompare(a.rel); });
-  if (!ent.length) { $('coll').innerHTML = kindF === 'sealed' && !q ? '<div class="empty"><p>Noch keine Sealed-Produkte in deiner Sammlung.</p><button class="sun" data-go="sealed">Sealed-Produkt hinzufügen</button></div>' : '<div class="empty"><p>Nichts gefunden.</p></div>'; return; }
+  if (!ent.length) { $('coll').innerHTML = kindF === 'graded' && !q ? '<div class="empty"><p>Noch keine gegradeten Karten. Öffne eine Karte aus deiner Sammlung und trage unter „Gegradet“ Firma und Note ein.</p></div>' : kindF === 'sealed' && !q ? '<div class="empty"><p>Noch keine Sealed-Produkte in deiner Sammlung.</p><button class="sun" data-go="sealed">Sealed-Produkt hinzufügen</button></div>' : '<div class="empty"><p>Nichts gefunden.</p></div>'; return; }
   $('coll').innerHTML = ent.map(s => {
     const cardsIn = s.cs.filter(c => kindOf(c) === 'card').sort((a, b) => (parseInt(a.localId) || 9999) - (parseInt(b.localId) || 9999) || String(a.localId).localeCompare(b.localId));
     const sealIn = s.cs.filter(c => kindOf(c) === 'sealed');
@@ -301,7 +307,7 @@ function renderValue() {
   const rows = m => { const e = Object.entries(m).sort((a, b) => b[1] - a[1]); const mx = e[0]?.[1] || 1; return e.map(([n, v]) => `<div><span title="${esc(n)}">${esc(n)}</span><span class="b"><i style="width:${v / mx * 100}%"></i></span><em>${eur(v)}</em></div>`).join('') || '<p class="note">Noch leer.</p>'; };
   const by = f => { const m = {}; items.forEach(c => { const k = f(c); m[k] = (m[k] || 0) + val(c); }); return m; };
   $('bySet').innerHTML = rows(by(c => (c.setName || 'Ohne Set') + ' ' + (c.lang || '').toUpperCase()));
-  $('byKind').innerHTML = rows(by(c => kindOf(c) === 'sealed' ? 'Sealed' : 'Karten'));
+  $('byKind').innerHTML = rows(by(c => kindOf(c) === 'sealed' ? 'Sealed' : isGraded(c) ? 'Gegradete Karten' : 'Karten'));
   $('byLang').innerHTML = rows(by(c => LANGS[c.lang] || '?'));
   drawChart();
 }
@@ -704,24 +710,46 @@ async function openCard(lang, cardId, item) {
   const p = cmPrice(card);
   const cm = card ? cmLink(en?.name || name) : (item.cm || cmSearch(name));
   const cur = item || mine[0];
-  body.innerHTML = `<div>${bigSrc ? `<img class="big" src="${esc(img(bigSrc, 'high'))}" alt="${esc(name)}" onerror="this.remove()">${approx ? '<p class="note">Bild einer anderen Ausgabe dieser Karte – für diese gibt es noch kein Foto.</p>' : ''}` : ''}</div>
+  const gr = cur?.grader || '';
+  body.innerHTML = `<div>${cur?.photo ? `<img class="big" data-photo="${esc(cur.id)}" alt="${esc(name)}">` : bigSrc ? `<img class="big" src="${esc(img(bigSrc, 'high'))}" alt="${esc(name)}" onerror="this.remove()">${approx ? '<p class="note">Bild einer anderen Ausgabe dieser Karte – für diese gibt es noch kein Foto.</p>' : ''}` : ''}
+    ${cur ? `<div class="act phact"><button class="ghost" id="dPh" type="button">${cur.photo ? 'Foto ändern' : 'Eigenes Foto'}</button>${cur.photo ? '<button class="ghost" id="dPhDel" type="button">Foto entfernen</button>' : ''}<input type="file" id="dPhFile" accept="image/*" hidden></div>` : ''}</div>
    <div><h2>${esc(name)}</h2>
-    <p class="note">${[setName, (card?.localId || item?.localId) && '#' + (card?.localId || item?.localId), card?.rarity, LANGS[lang]].filter(Boolean).map(esc).join(' · ')}</p>
+    <p class="note">${[setName, (card?.localId || item?.localId) && '#' + (card?.localId || item?.localId), card?.rarity, LANGS[lang], gradeTxt(cur || {}), cur?.cert && 'Zert. ' + cur.cert].filter(Boolean).map(esc).join(' · ')}</p>
     <p>${p ? `Cardmarket: <b class="num" style="color:var(--acc)">${eur(p.v)}</b> <span class="note">${p.d ? '· Stand ' + esc(p.d.split('-').reverse().join('.')) : ''}</span>` : '<span class="note">Kein Cardmarket-Preis in der Datenbank – bitte selbst eintragen.</span>'}</p>
     ${mine.length ? `<p class="note">In deiner Sammlung: ${count(mine)}×</p>` : ''}
     <div class="form">
      <label>Anzahl<input id="dQty" type="number" min="1" value="${+cur?.qty || 1}" inputmode="numeric"></label>
      <label>Zustand<select id="dCond">${CONDS.map(c => `<option ${c === (cur?.cond || 'Near Mint') ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-     <label class="full">Wert pro Karte (€)<input id="dPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${(cur?.price ?? p?.v ?? '') === '' ? '' : (+(cur?.price ?? p.v)).toFixed(2)}"></label>
+     <label>Gegradet<select id="dGrader"><option value="">Nein</option>${GRADERS.map(g => `<option ${g === gr ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
+     <label class="gonly">Note<select id="dGrade">${GRADES.map(g => `<option value="${g}" ${g === String(cur?.grade || '10') ? 'selected' : ''}>${g.replace('.', ',')}</option>`).join('')}</select></label>
+     <label class="full gonly">Zertifikatsnummer (optional)<input id="dCert" value="${esc(cur?.cert || '')}" inputmode="numeric" placeholder="z. B. 12345678"></label>
+     <label class="full"><span id="dPriceL">Wert pro Karte (€)</span><input id="dPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${(cur?.price ?? p?.v ?? '') === '' ? '' : (+(cur?.price ?? p.v)).toFixed(2)}"></label>
     </div>
+    <p class="note gonly" id="dGNote">Für gegradete Karten gibt es keine freie Preisdatenbank. Schau bei verkauften Angeboten nach und trag den Wert selbst ein – er wird nicht automatisch überschrieben. <a id="dEbay" target="_blank" rel="noopener" href="#">Verkaufte Angebote auf eBay</a></p>
     <div class="act">
      <button class="sun" id="dSave">${cur ? 'Speichern' : 'Zur Sammlung'}</button>
+     ${cur ? '<button class="ghost" id="dAddNew">Als weiteres Exemplar hinzufügen</button>' : ''}
      <a class="btn ghost" href="${esc(cm)}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a>
      ${cur ? '<button class="ghost" id="dDel">Entfernen</button>' : ''}
      <button class="ghost" id="dClose">Schließen</button>
     </div></div>`;
   $('dClose').onclick = () => $('dlg').close();
-  $('dSave').onclick = async () => {
+  hydratePhotos(body);
+  // Gegradet: Felder ein-/ausblenden, eBay-Suche mit Firma + Note
+  const gUpd = () => {
+    const on = !!$('dGrader').value;
+    body.querySelectorAll('.gonly').forEach(el => el.hidden = !on);
+    $('dPriceL').textContent = on ? 'Wert gegradet (€)' : 'Wert pro Karte (€)';
+    $('dEbay').href = ebaySold([en?.name || name, card?.localId && card?.set?.cardCount?.official ? card.localId + '/' + card.set.cardCount.official : '', $('dGrader').value.replace(/ \(.*\)/, ''), $('dGrade').value].filter(Boolean).join(' '));
+  };
+  $('dGrader').onchange = () => { gUpd(); if ($('dGrader').value && !gr) $('dPrice').value = ''; };
+  $('dGrade').onchange = gUpd; gUpd();
+  if (cur) {
+    $('dPh').onclick = () => $('dPhFile').click();
+    $('dPhFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await phSet(cur, f); openCard(lang, cardId, cur); toast('Foto gespeichert.'); } catch (err) { toast('Foto konnte nicht gespeichert werden.'); } };
+    if ($('dPhDel')) $('dPhDel').onclick = async () => { await phRemove(cur); openCard(lang, cardId, cur); };
+  }
+  const saveCard = async asNew => {
     let setInfo = null;
     if (card?.set?.id) { try { setInfo = await getSet(lang, card.set.id); } catch (e) { } }
     const base = {
@@ -729,12 +757,15 @@ async function openCard(lang, cardId, item) {
       setId: card?.set?.id || cur?.setId || '', setName, setLogo: card?.set?.logo || setInfo?.logo || cur?.setLogo || '',
       rel: (setInfo?.releaseDate || cur?.rel || '').slice(0, 10), official: setInfo?.cardCount?.official || card?.set?.cardCount?.official || cur?.official || 0,
       qty: Math.max(1, parseInt($('dQty').value) || 1), cond: $('dCond').value, price: Math.max(0, parseFloat($('dPrice').value) || 0), cm,
-      priceSrc: p && Math.abs((parseFloat($('dPrice').value) || 0) - p.v) < .005 ? 'cardmarket' : 'manuell', priced: today()
+      priceSrc: !$('dGrader').value && p && Math.abs((parseFloat($('dPrice').value) || 0) - p.v) < .005 ? 'cardmarket' : 'manuell', priced: today(),
+      grader: $('dGrader').value, grade: $('dGrader').value ? $('dGrade').value : '', cert: $('dGrader').value ? $('dCert').value.trim() : ''
     };
-    if (cur) Object.assign(cur, base); else items.push({ id: uid(), added: Date.now(), ...base });
-    persist(); $('dlg').close(); toast(cur ? 'Gespeichert.' : `${name} ist in deiner Sammlung.`);
+    if (cur && !asNew) Object.assign(cur, base); else items.push({ id: uid(), added: Date.now(), ...base });
+    persist(); $('dlg').close(); toast(cur && !asNew ? 'Gespeichert.' : `${name}${base.grader ? ' (' + gradeTxt(base) + ')' : ''} ist in deiner Sammlung.`);
   };
-  if (cur) $('dDel').onclick = () => { if ($('dDel').dataset.sure) { items = items.filter(c => c !== cur); persist(); $('dlg').close(); toast('Entfernt.'); } else { $('dDel').dataset.sure = 1; $('dDel').textContent = 'Wirklich entfernen?'; } };
+  $('dSave').onclick = () => saveCard(false);
+  if ($('dAddNew')) $('dAddNew').onclick = () => saveCard(true);
+  if (cur) $('dDel').onclick = () => { if ($('dDel').dataset.sure) { items = items.filter(c => c !== cur); if (cur.photo) phDel(cur.id).catch(() => {}); persist(); $('dlg').close(); toast('Entfernt.'); } else { $('dDel').dataset.sure = 1; $('dDel').textContent = 'Wirklich entfernen?'; } };
 }
 
 // ---------- Sealed ----------
@@ -781,7 +812,7 @@ let refreshing = null;
 function refreshPrices(onStep) {
   if (refreshing) return refreshing;
   return (refreshing = (async () => {
-    const list = items.filter(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell');
+    const list = items.filter(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell' && !isGraded(c));
     // gleiche Karte nur einmal laden
     const keys = [...new Set(list.map(c => c.lang + '|' + c.cardId))], prices = {};
     let done = 0, ok = 0;
@@ -795,7 +826,7 @@ function refreshPrices(onStep) {
 }
 $('refreshAll').onclick = async () => {
   const m = $('refreshMsg'); m.hidden = false;
-  if (!items.some(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell')) { m.textContent = 'Keine Karten mit Cardmarket-Preis zum Aktualisieren. (Von Hand eingetragene Preise bleiben unverändert.)'; return; }
+  if (!items.some(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell' && !isGraded(c))) { m.textContent = 'Keine Karten mit Cardmarket-Preis zum Aktualisieren. (Von Hand eingetragene Preise bleiben unverändert.)'; return; }
   $('refreshAll').disabled = true;
   const r = await refreshPrices((d, t) => m.textContent = `Aktualisiere … ${d} / ${t}`);
   if (r.ok) { settings.priceDay = today(); settings.priceAt = Date.now(); save(K.set, settings); }
@@ -810,7 +841,7 @@ function showPriceDay() {
 }
 async function dailyPrices() {
   if (settings.priceDay === today() || refreshing || !navigator.onLine) return;
-  if (!items.some(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell')) return;
+  if (!items.some(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell' && !isGraded(c))) return;
   const bar = $('upd'); bar.hidden = false;
   const r = await refreshPrices((d, t) => { $('updTxt').textContent = `Preise werden aktualisiert … ${d} / ${t}`; $('updBar').style.width = Math.round(d / t * 100) + '%'; });
   bar.hidden = true; $('updBar').style.width = '0';
