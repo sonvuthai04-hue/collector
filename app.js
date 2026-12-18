@@ -123,10 +123,11 @@ $('defLang').onchange = () => { settings.lang = $('defLang').value; save(K.set, 
 
 // ---------- Tabs ----------
 function tab(t) {
+  if (t === 'sealed') { t = 'suche'; setMode('sealed'); }
   document.querySelectorAll('[role=tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.t === t));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'p-' + t));
   if (t === 'sets' && !$('setList').children.length) loadSets();
-  if (t === 'suche') setTimeout(() => $('sq').focus(), 50);
+  if (t === 'suche' && addMode === 'card' && matchMedia('(min-width:700px)').matches) setTimeout(() => $('sq').focus(), 50);
   if (t === 'wert') drawChart();
   if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
   // war man weit unten, springt der neue Reiter an den Anfang (Leiste bleibt oben sichtbar)
@@ -135,6 +136,15 @@ function tab(t) {
 }
 document.querySelectorAll('[role=tab]').forEach(b => b.onclick = () => tab(b.dataset.t));
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) tab(g.dataset.go); });
+// Hinzufügen: Karte oder Sealed-Produkt
+let addMode = 'card';
+function setMode(m) {
+  addMode = m;
+  document.querySelectorAll('[data-m]').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+  $('modeCard').hidden = m !== 'card'; $('modeSealed').hidden = m !== 'sealed';
+  if (m === 'sealed') fillSetList();
+}
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(b.dataset.m));
 let kindF = '';
 document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { kindF = b.dataset.k; document.querySelectorAll('[data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); });
 
@@ -169,7 +179,7 @@ function render() {
 
 function renderColl() {
   const q = $('q').value.toLowerCase(), fl = $('fLang').value, so = $('sort').value;
-  if (!items.length) { $('coll').innerHTML = `<div class="empty"><p>Deine Sammlung ist noch leer.</p><div class="act" style="justify-content:center;margin:0"><button class="sun" data-go="suche">Karte suchen</button><button class="ghost" data-go="sets">Sets durchstöbern</button></div></div>`; return; }
+  if (!items.length) { $('coll').innerHTML = `<div class="empty"><p>Deine Sammlung ist noch leer.</p><div class="act" style="justify-content:center;margin:0"><button class="sun" data-go="suche">Karte hinzufügen</button><button class="ghost" data-go="sealed">Sealed-Produkt hinzufügen</button><button class="ghost" data-go="sets">Sets durchstöbern</button></div></div>`; return; }
   const g = items.filter(c => (!kindF || kindOf(c) === kindF) && (!fl || c.lang === fl) && (!q || [c.name, c.setName, c.localId, c.ptype].join(' ').toLowerCase().includes(q)));
   const groups = {};
   g.forEach(c => { const k = (c.lang || '') + '|' + (c.setId || c.setName || 'Ohne Set'); (groups[k] = groups[k] || []).push(c); });
@@ -179,7 +189,7 @@ function renderColl() {
   });
   ent.sort(so === 'name' ? (a, b) => a.name.localeCompare(b.name) : so === 'val' ? (a, b) => total(b.cs) - total(a.cs) :
     (a, b) => { if (!a.rel !== !b.rel) return a.rel ? -1 : 1; return so === 'old' ? a.rel.localeCompare(b.rel) : b.rel.localeCompare(a.rel); });
-  if (!ent.length) { $('coll').innerHTML = '<div class="empty"><p>Nichts gefunden.</p></div>'; return; }
+  if (!ent.length) { $('coll').innerHTML = kindF === 'sealed' && !q ? '<div class="empty"><p>Noch keine Sealed-Produkte in deiner Sammlung.</p><button class="sun" data-go="sealed">Sealed-Produkt hinzufügen</button></div>' : '<div class="empty"><p>Nichts gefunden.</p></div>'; return; }
   $('coll').innerHTML = ent.map(s => {
     const cardsIn = s.cs.filter(c => kindOf(c) === 'card').sort((a, b) => (parseInt(a.localId) || 9999) - (parseInt(b.localId) || 9999) || String(a.localId).localeCompare(b.localId));
     const sealIn = s.cs.filter(c => kindOf(c) === 'sealed');
@@ -188,8 +198,8 @@ function renderColl() {
     return `<details class="set" open><summary>
       ${setLogo(s.cs.find(c => c.setId)?.setId, s.logo, s.name, 'logo')}
       <h3>${esc(s.name)} <span class="lang">${esc((s.lang || '?').toUpperCase())}</span></h3><span class="sv">${eur(total(s.cs))}</span>
-      <span class="sm">${s.rel ? `<span>Erschienen ${esc(relTxt(s.rel))}</span>` : ''}<span>${count(cardsIn)} Karten${sealIn.length ? ' · ' + count(sealIn) + ' Sealed' : ''}</span>
-      ${s.official ? `<span>${uniq} / ${s.official} im Set</span><span class="prog"><i style="width:${Math.min(100, uniq / s.official * 100)}%"></i></span>` : ''}
+      <span class="sm">${s.rel ? `<span>Erschienen ${esc(relTxt(s.rel))}</span>` : ''}<span>${[cardsIn.length && count(cardsIn) + ' Karten', sealIn.length && count(sealIn) + ' Sealed'].filter(Boolean).join(' · ')}</span>
+      ${s.official && cardsIn.length ? `<span>${uniq} / ${s.official} im Set</span><span class="prog"><i style="width:${Math.min(100, uniq / s.official * 100)}%"></i></span>` : ''}
       ${setId ? `<a href="#sets" data-set="${esc(setId)}" data-setlang="${esc(s.lang)}">Ganzes Set ansehen</a>` : ''}</span></summary>
       <div class="grid">${[...cardsIn, ...sealIn].map(c => tile(c)).join('')}</div></details>`;
   }).join('');
@@ -465,13 +475,22 @@ async function openCard(lang, cardId, item) {
 // ---------- Sealed ----------
 const updECM = () => $('eCM').href = cmSearch($('eName').value);
 $('eName').addEventListener('input', updECM);
-$('sealForm').onsubmit = e => {
+// Set-Vorschläge: alle Sets der gewählten Sprache aus der Datenbank
+let sealSets = [];
+async function fillSetList() {
+  sealSets = await getSets($('eLang').value).catch(() => []);
+  $('eSetList').innerHTML = sealSets.map(s => `<option value="${esc(s.name)}">`).join('');
+}
+$('eLang').addEventListener('change', fillSetList);
+$('sealForm').onsubmit = async e => {
   e.preventDefault();
   const name = $('eName').value.trim(); if (!name) return;
   const setName = $('eSet').value.trim(), lang = $('eLang').value;
   const ref = items.find(c => c.setName && c.setName.toLowerCase() === setName.toLowerCase() && c.lang === lang);
-  items.push({ id: uid(), kind: 'sealed', name, ptype: $('eType').value, setName, setId: ref?.setId || '', setLogo: ref?.setLogo || '', rel: ref?.rel || '', official: ref?.official || 0, lang, cond: $('eCond').value, qty: Math.max(1, parseInt($('eQty').value) || 1), price: Math.max(0, parseFloat($('ePrice').value) || 0), cm: cmSearch(name), added: Date.now(), priced: today() });
-  persist(); e.target.reset(); $('eLang').value = settings.lang; updECM(); toast(`${name} hinzugefügt.`);
+  const ds = sealSets.find(s => s.name.toLowerCase() === setName.toLowerCase());
+  let full = null; if (ds && !ref) full = await getSet(lang, ds.id).catch(() => null);
+  items.push({ id: uid(), kind: 'sealed', name, ptype: $('eType').value, setName, setId: ref?.setId || ds?.id || '', setLogo: ref?.setLogo || ds?.logo || '', rel: ref?.rel || (full?.releaseDate || '').slice(0, 10), official: ref?.official || ds?.cardCount?.official || 0, lang, cond: $('eCond').value, qty: Math.max(1, parseInt($('eQty').value) || 1), price: Math.max(0, parseFloat($('ePrice').value) || 0), cm: cmSearch(name), added: Date.now(), priced: today() });
+  persist(); e.target.reset(); $('eLang').value = lang; updECM(); toast(`${name} ist in deiner Sammlung.`);
 };
 function openSealed(it) {
   $('dlgBody').innerHTML = `<div style="display:grid;place-items:center">${BOX}</div><div><h2>${esc(it.name)}</h2><p class="note">${[it.ptype, it.setName, LANGS[it.lang], it.cond].filter(Boolean).map(esc).join(' · ')}</p>
@@ -521,6 +540,6 @@ new MutationObserver(() => hydrate(document.body)).observe(document.querySelecto
 hydrate(document.body);
 loadLogos();
 const start = location.hash.slice(1);
-if (document.getElementById('p-' + start)) tab(start);
+if (document.getElementById('p-' + start) || start === 'sealed') tab(start);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
 }

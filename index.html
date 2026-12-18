@@ -24,7 +24,7 @@
     <img src="icon.svg" alt="" width="48" height="48">
     <div><h1>Kartenbinder</h1><div class="sub" id="lvl">Deine Sammlung</div></div>
    </div>
-   <div class="topbtns"><button class="sun" data-go="suche">Karte hinzufügen</button></div>
+   <div class="topbtns"><button class="sun" data-go="suche">Hinzufügen</button></div>
   </div>
   <div class="stats">
    <div class="stat"><b class="num" id="sTotal">0 €</b><span>Wert der Sammlung</span></div>
@@ -36,12 +36,11 @@
 </header>
 
 <div class="navbar" id="navbar"><nav class="wrap tabs" role="tablist">
- <button role="tab" data-t="sammlung" aria-selected="true">Meine Sammlung</button>
- <button role="tab" data-t="sets" aria-selected="false">Alle Sets</button>
- <button role="tab" data-t="suche" aria-selected="false">Suchen &amp; hinzufügen</button>
- <button role="tab" data-t="sealed" aria-selected="false">Sealed</button>
+ <button role="tab" data-t="sammlung" aria-selected="true">Sammlung</button>
+ <button role="tab" data-t="sets" aria-selected="false">Sets</button>
+ <button role="tab" data-t="suche" aria-selected="false">Hinzufügen</button>
  <button role="tab" data-t="wert" aria-selected="false">Wert</button>
- <button role="tab" data-t="mehr" aria-selected="false">Einstellungen</button>
+ <button role="tab" data-t="mehr" aria-selected="false">Mehr</button>
 </nav></div>
 
 <main class="wrap">
@@ -68,6 +67,8 @@
 
  <!-- Suche -->
  <section class="panel" id="p-suche">
+  <div class="seg modeseg" role="group" aria-label="Was hinzufügen"><button aria-pressed="true" data-m="card">Karte</button><button aria-pressed="false" data-m="sealed">Sealed-Produkt</button></div>
+  <div id="modeCard">
   <form class="bar" id="searchForm">
    <input id="sq" type="search" placeholder="Kartenname, z. B. Glurak" aria-label="Kartenname" required>
    <select id="sLang" aria-label="Sprache"></select>
@@ -80,10 +81,8 @@
   </div>
   <p class="note" id="sNote">Oder Name in der Sprache der Karte eingeben (deutsch: „Glurak“, englisch: „Charizard“). Tippe dann auf die Karte, um sie hinzuzufügen.</p>
   <div id="sRes" class="grid"></div>
- </section>
-
- <!-- Sealed -->
- <section class="panel" id="p-sealed">
+  </div>
+  <div id="modeSealed" hidden>
   <div class="two">
    <form class="box" id="sealForm">
     <h2>Sealed-Produkt hinzufügen</h2>
@@ -101,6 +100,7 @@
     <p class="note">Für Sealed-Produkte gibt es keine freie Preisdatenbank. Schau den Trendpreis auf Cardmarket nach und trag ihn hier ein.</p>
    </form>
    <div class="box"><h2>Deine Sealed-Produkte</h2><div id="sealList" class="grid"></div></div>
+  </div>
   </div>
  </section>
 
