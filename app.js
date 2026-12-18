@@ -83,6 +83,8 @@ function setLogo(id, own, name, cls = '') {
   return u ? `<img class="${cls}" src="${esc(logo(u))}" alt="" loading="lazy" data-badge="${esc(initials(name))}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:('sbadge '+this.className).trim(),textContent:this.dataset.badge}))">` : badge;
 }
 let IMGS = load('kb2-imgs', {});
+// neue Ersatzbild-Regeln → früher gemerkte „kein Bild“-Einträge einmalig neu prüfen
+if (IMGS['~v'] !== 3) { for (const k of Object.keys(IMGS)) if (!IMGS[k] || k[0] === '~') delete IMGS[k]; IMGS['~v'] = 3; save('kb2-imgs', IMGS); }
 const imgQueue = []; let imgBusy = 0;
 // Dieselbe Karte in einer anderen Sprache finden, wenn die IDs verschieden sind (Japanisch ↔ Englisch):
 // gleiches Pokémon (Pokédex-Nr.) + gleicher Zeichner, bei mehreren die gleiche Seltenheit
@@ -104,6 +106,18 @@ async function twin(from, cardId, to) {
   const same = det.filter(d => d.rarity === c.rarity);
   return (same.length ? same : det).sort((a, b) => !!b.image - !!a.image)[0] || null;
 }
+// Bild einer anderen Ausgabe mit gleichem Namen; gleiche Seltenheit/Kategorie bevorzugt. Gemerkt als „ähnliches Bild“.
+async function nameImg(names, card, cardId) {
+  for (const [l, name] of names) {
+    const r = await api(`${l}/cards?name=eq:${encodeURIComponent(name)}`).catch(() => []);
+    const list = (Array.isArray(r) ? r : []).filter(x => x.image && x.id !== cardId);
+    if (!list.length) continue;
+    const det = (await Promise.all(list.slice(0, 6).map(x => getCard(l, x.id).catch(() => null)))).filter(Boolean);
+    const best = det.find(d => d.rarity === card?.rarity && d.category === card?.category) || det.find(d => d.category === card?.category) || list[0];
+    if (best?.image) { IMGS['≈' + cardId] = 1; return best.image; }
+  }
+  return '';
+}
 async function altImg(lang, cardId) {
   // gefundene Bilder bleiben gemerkt; „kein Bild“ wird nach 3 Tagen erneut geprüft
   if (IMGS[cardId] || (cardId in IMGS && Date.now() - (IMGS['~' + cardId] || 0) < 3 * 864e5)) return IMGS[cardId];
@@ -112,9 +126,18 @@ async function altImg(lang, cardId) {
     // japanische Karten haben eigene IDs → Bild der gleichen Karte aus dem englischen Set (gleiches Pokémon, gleicher Zeichner)
     const c = await getCard('ja', cardId).catch(() => null);
     u = c?.image || (await twin('ja', cardId, 'en').catch(() => null))?.image || '';
-  } else for (const l of [...new Set([lang, ...ALT])].filter(l => l !== 'ja')) {
-    const c = await getCard(l, cardId).catch(() => null);
-    if (c?.image) { u = c.image; break; }
+    if (!u && c) u = await nameImg([['ja', c.name]], c, cardId);
+  } else {
+    for (const l of [...new Set([lang, ...ALT])].filter(l => l !== 'ja')) {
+      const c = await getCard(l, cardId).catch(() => null);
+      if (c?.image) { u = c.image; break; }
+    }
+    // keine Sprache hat ein Bild → Bild einer anderen Ausgabe mit gleichem Namen (z. B. Nachdruck, Promo)
+    if (!u) {
+      const [c, en] = await Promise.all([getCard(lang, cardId).catch(() => null), getCard('en', cardId).catch(() => null)]);
+      const names = [c && [lang, c.name], en && ['en', en.name]].filter(Boolean);
+      if (names.length) u = await nameImg(names, c || en, cardId);
+    }
   }
   IMGS[cardId] = u; if (!u) IMGS['~' + cardId] = Date.now(); else delete IMGS['~' + cardId]; save('kb2-imgs', IMGS);
   // gespeicherte Karten ohne Bild gleich mit reparieren
@@ -638,12 +661,13 @@ async function openCard(lang, cardId, item) {
   if (lang === 'en') en = card;
   if (!card && !item) { body.innerHTML = '<div><p>Karte konnte nicht geladen werden.</p><button class="ghost" id="dClose">Schließen</button></div>'; $('dClose').onclick = () => $('dlg').close(); return; }
   const bigSrc = card?.image || en?.image || item?.img || await altImg(lang, cardId);
+  const approx = !card?.image && !en?.image && IMGS['≈' + cardId];
   const name = card?.name || item.name, setName = card?.set?.name || item?.setName || '';
   const mine = owned(lang, cardId);
   const p = cmPrice(card);
   const cm = card ? cmLink(en?.name || name) : (item.cm || cmSearch(name));
   const cur = item || mine[0];
-  body.innerHTML = `<div>${bigSrc ? `<img class="big" src="${esc(img(bigSrc, 'high'))}" alt="${esc(name)}" onerror="this.remove()">` : ''}</div>
+  body.innerHTML = `<div>${bigSrc ? `<img class="big" src="${esc(img(bigSrc, 'high'))}" alt="${esc(name)}" onerror="this.remove()">${approx ? '<p class="note">Bild einer anderen Ausgabe dieser Karte – für diese gibt es noch kein Foto.</p>' : ''}` : ''}</div>
    <div><h2>${esc(name)}</h2>
     <p class="note">${[setName, (card?.localId || item?.localId) && '#' + (card?.localId || item?.localId), card?.rarity, LANGS[lang]].filter(Boolean).map(esc).join(' · ')}</p>
     <p>${p ? `Cardmarket: <b class="num" style="color:var(--acc)">${eur(p.v)}</b> <span class="note">${p.d ? '· Stand ' + esc(p.d.split('-').reverse().join('.')) : ''}</span>` : '<span class="note">Kein Cardmarket-Preis in der Datenbank – bitte selbst eintragen.</span>'}</p>
