@@ -27,12 +27,18 @@ const OUT = path.join(__dirname, '..', 'data'), TMP = process.env.IMGS || path.j
       }
     }
   }));
-  const ids = [], buf = new Uint32Array(list.length * 4);
+  // 1) Merkmale aller Karten, 2) Durchschnitt, 3) Bits relativ zum Durchschnitt
+  const ids = [], F = [];
   for (const [id] of list) {
     const f = file(id); if (!fs.existsSync(f)) continue;
-    try { const { data } = await sharp(f).resize(CH.W, CH.H, { fit: 'fill', kernel: 'lanczos3' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); buf.set(CH.hash(data), ids.length * 4); ids.push(id); } catch (e) { }
+    try { const { data } = await sharp(f).resize(CH.W, CH.H, { fit: 'fill', kernel: 'lanczos3' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); F.push(CH.features(data)); ids.push(id); } catch (e) { }
   }
-  fs.writeFileSync(path.join(OUT, 'hashes.bin'), Buffer.from(buf.buffer, 0, ids.length * 16));
+  const mean = new Array(128).fill(0); for (const f of F) for (let k = 0; k < 128; k++) mean[k] += f[k] / F.length;
+  CH.setMean(mean);
+  const buf = new Uint32Array(ids.length * 4);
+  F.forEach((f, i) => buf.set([...CH.bits(f.slice(0, 64), 0), ...CH.bits(f.slice(64), 64)], i * 4));
+  fs.writeFileSync(path.join(OUT, 'hashes.bin'), Buffer.from(buf.buffer));
   fs.writeFileSync(path.join(OUT, 'hashes.json'), JSON.stringify(ids));
+  fs.writeFileSync(path.join(OUT, 'hashmean.json'), JSON.stringify(mean.map(x => +x.toFixed(6))));
   console.log('Karten:', ids.length, 'von', list.length);
 })();

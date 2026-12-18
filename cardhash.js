@@ -17,15 +17,25 @@
     }
     return o;
   }
-  function phash(p) {
+  // DCT-Koeffizienten (63 + 1), auf Länge 1 normiert → unabhängig von Helligkeit/Kontrast
+  function coefs(p) {
     const co = [];
     for (const [u, v] of PAIRS) { let s = 0; for (let y = 0; y < N; y++) { let r = 0; for (let x = 0; x < N; x++) r += p[y * N + x] * COS[u][x]; s += r * COS[v][y]; } co.push(s); }
-    const m = [...co].sort((a, b) => a - b)[32];
-    const h = [0, 0]; co.forEach((c, i) => { if (c > m) h[i >> 5] |= 1 << (i & 31); });
+    let n = 0; for (const c of co) n += c * c; n = Math.sqrt(n) || 1;
+    return co.map(c => c / n);
+  }
+  // MEAN: Durchschnitt aller Karten. Abziehen entfernt, was alle Karten gemeinsam haben (Rahmen, Textfeld) → Unterschiede zählen mehr
+  let MEAN = null;
+  function bits(co, off) {
+    const h = [0, 0];
+    if (MEAN) co.forEach((c, i) => { if (c > MEAN[off + i]) h[i >> 5] |= 1 << (i & 31); });
+    else { const m = [...co].sort((a, b) => a - b)[32]; co.forEach((c, i) => { if (c > m) h[i >> 5] |= 1 << (i & 31); }); }
     return h.map(x => x >>> 0);
   }
   const ART = [.08, .1, .92, .52];
-  function hash(px) { const g = gray(px); return [...phash(sample(g, 0, 0, 1, 1)), ...phash(sample(g, ...ART))]; }
+  function features(px) { const g = gray(px); return [...coefs(sample(g, 0, 0, 1, 1)), ...coefs(sample(g, ...ART))]; }
+  function hash(px) { const f = features(px); return [...bits(f.slice(0, 64), 0), ...bits(f.slice(64), 64)]; }
+  function setMean(m) { MEAN = m; }
   function pop(x) { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24; }
   // Ausschnitt (Pixel) aus einem RGBA-Bild auf W×H mitteln (Box-Filter)
   function crop(px, iw, ih, x, y, cw, ch) {
@@ -102,24 +112,110 @@
     }
     return pick.map(p => [p[1] / sc, p[2] / sc, p[3] / sc, p[4] / sc]);
   }
-  // Karte im Foto erkennen: Umriss-Kandidaten + Feinsuche per Fingerabdruck. Gibt Abstände je Karte zurück.
-  function search(db, px, iw, ih, hint) {
-    const cands = locate(px, iw, ih, hint);
-    if (hint) { const A = 63 / 88, hh = hint[3] * ih, hw = hint[2] * iw, ch = Math.min(hh, hw / A); cands.push([hint[0] * iw + (hw - ch * A) / 2, hint[1] * ih + (hh - ch) / 2, ch * A, ch]); }
-    const best = new Float64Array(db.length >> 2).fill(999), done = new Set();
-    let box = null, bd = 999;
-    for (const [x, y, cw, ch] of cands) {
-      for (const ds of [0, .03, -.03]) for (const dx of [-.02, 0, .02]) for (const dy of [-.02, 0, .02]) {
-        const w2 = cw * (1 - ds), h2 = ch * (1 - ds), x2 = x + (cw - w2) / 2 + dx * cw, y2 = y + (ch - h2) / 2 + dy * ch;
-        const key = [x2, y2, w2].map(v => Math.round(v)).join();
-        if (done.has(key)) continue; done.add(key);
-        const hq = hash(crop(px, iw, ih, x2, y2, w2, h2)), m = minDist(db, hq);
-        if (m < bd) { bd = m; box = [x2, y2, w2, h2]; }
-        dist(db, hq, best);
+  // Graustufen-Gradienten eines (verkleinerten) Bildes
+  function grads(px, iw, ih, max = 320) {
+    const sc = Math.min(1, max / Math.max(iw, ih)), w = Math.max(8, Math.round(iw * sc)), h = Math.max(8, Math.round(ih * sc));
+    const g = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      // kleiner Box-Filter beim Verkleinern
+      let s = 0, n = 0;
+      const X0 = Math.floor(x / sc), X1 = Math.max(X0 + 1, Math.floor((x + 1) / sc)), Y0 = Math.floor(y / sc), Y1 = Math.max(Y0 + 1, Math.floor((y + 1) / sc));
+      for (let Y = Y0; Y < Math.min(ih, Y1); Y += 2) for (let X = X0; X < Math.min(iw, X1); X += 2) { const k = (Y * iw + X) * 4; s += .299 * px[k] + .587 * px[k + 1] + .114 * px[k + 2]; n++; }
+      g[y * w + x] = n ? s / n : 0;
+    }
+    const gx = new Float32Array(w * h), gy = new Float32Array(w * h);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      gx[i] = (g[i - w + 1] + 2 * g[i + 1] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - 1] - g[i + w - 1]) / 4;
+      gy[i] = (g[i + w - 1] + 2 * g[i + w] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - w] - g[i - w + 1]) / 4;
+    }
+    return { gx, gy, w, h, sc };
+  }
+  // Eine Kante genauer finden: Linie mit Neigung ±14°, nahe der groben Kante; gibt [a, b] mit y = a + b·x (bzw. x = a + b·y)
+  function fitEdge(G, horiz, pos, from, to, range) {
+    const { gx, gy, w, h } = G, M = horiz ? gy : gx, mid = (from + to) / 2, L = to - from;
+    let best = -1, bp = null;
+    for (let t = -14; t <= 14; t += 1) {
+      const b = Math.tan(t * Math.PI / 180);
+      for (let o = pos - range; o <= pos + range; o += .5) {
+        let s = 0, n = 0;
+        for (let k = .1; k <= .9; k += .025) {
+          const u = from + k * L, v = o + (u - mid) * b;
+          const x = horiz ? u : v, y = horiz ? v : u;
+          const xi = Math.round(x), yi = Math.round(y);
+          if (xi < 1 || yi < 1 || xi >= w - 1 || yi >= h - 1) continue;
+          s += Math.abs(M[yi * w + xi]); n++;
+        }
+        if (n < 20) continue;
+        const sc = s / n;
+        if (sc > best) { best = sc; bp = [o - mid * b, b]; }
       }
     }
-    return { best, box, cands };
+    return bp;
   }
-  const api = { W, H, hash, pop, crop, dist, locate, search };
+  // Rechteck → genaue vier Ecken (auch bei schräg gehaltener Karte)
+  function corners(G, box) {
+    const k = G.sc, [x, y, cw, ch] = box.map(v => v * k), r = .12;
+    const top = fitEdge(G, true, y, x, x + cw, ch * r), bot = fitEdge(G, true, y + ch, x, x + cw, ch * r);
+    const lef = fitEdge(G, false, x, y, y + ch, cw * r), rig = fitEdge(G, false, x + cw, y, y + ch, cw * r);
+    if (!top || !bot || !lef || !rig) return null;
+    // Schnittpunkt: y = a1 + b1·x und x = a2 + b2·y
+    const cross = (hl, vl) => { const yy = (hl[0] + hl[1] * vl[0]) / (1 - hl[1] * vl[1]); return [(vl[0] + vl[1] * yy) / k, yy / k]; };
+    return [cross(top, lef), cross(top, rig), cross(bot, rig), cross(bot, lef)];
+  }
+  // Perspektive: Ecken (oben-links, oben-rechts, unten-rechts, unten-links) → W×H
+  function homography(q) {
+    const src = [[0, 0], [W, 0], [W, H], [0, H]], A = [], B = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = src[i], [u, v] = q[i];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); B.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); B.push(v);
+    }
+    for (let c = 0; c < 8; c++) {
+      let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]]; [B[c], B[p]] = [B[p], B[c]];
+      if (Math.abs(A[c][c]) < 1e-12) return null;
+      for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; B[r] -= f * B[c]; }
+    }
+    return B.map((b, i) => b / A[i][i]);
+  }
+  function warp(px, iw, ih, q) {
+    const m = homography(q); if (!m) return null;
+    const o = new Uint8ClampedArray(W * H * 4);
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      let r = 0, g = 0, b = 0;
+      for (const [dx, dy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
+        const x = i + dx, y = j + dy, d = m[6] * x + m[7] * y + 1;
+        const u = Math.min(iw - 1, Math.max(0, Math.round((m[0] * x + m[1] * y + m[2]) / d))), v = Math.min(ih - 1, Math.max(0, Math.round((m[3] * x + m[4] * y + m[5]) / d)));
+        const k = (v * iw + u) * 4; r += px[k]; g += px[k + 1]; b += px[k + 2];
+      }
+      const k = (j * W + i) * 4; o[k] = r / 4; o[k + 1] = g / 4; o[k + 2] = b / 4; o[k + 3] = 255;
+    }
+    return o;
+  }
+  // Karte im Foto erkennen: Umriss-Kandidaten → Ecken begradigen → Fingerabdruck. Gibt Abstände je Karte zurück.
+  function search(db, px, iw, ih, hint) {
+    const cands = locate(px, iw, ih, hint, 5);
+    if (hint) { const A = 63 / 88, hh = hint[3] * ih, hw = hint[2] * iw, ch = Math.min(hh, hw / A); cands.unshift([hint[0] * iw + (hw - ch * A) / 2, hint[1] * ih + (hh - ch) / 2, ch * A, ch]); }
+    const G = grads(px, iw, ih);
+    const best = new Float64Array(db.length >> 2).fill(999);
+    let box = null, quad = null, bd = 999;
+    const tryPx = (p, b, q) => { if (!p) return; const hq = hash(p), m = minDist(db, hq); if (m < bd) { bd = m; box = b; quad = q; } dist(db, hq, best); };
+    for (const b of cands) {
+      const q = corners(G, b);
+      if (q) {
+        // Ecken leicht variieren (nach innen/außen), dann entzerren
+        const cx = (q[0][0] + q[2][0]) / 2, cy = (q[0][1] + q[2][1]) / 2;
+        for (const s of [1, .97, 1.03]) tryPx(warp(px, iw, ih, q.map(([x, y]) => [cx + (x - cx) * s, cy + (y - cy) * s])), b, q);
+      }
+      const [x, y, cw, ch] = b;
+      for (const ds of [0, .03, -.03]) for (const dx of [-.02, 0, .02]) for (const dy of [-.02, 0, .02]) {
+        const w2 = cw * (1 - ds), h2 = ch * (1 - ds);
+        tryPx(crop(px, iw, ih, x + (cw - w2) / 2 + dx * cw, y + (ch - h2) / 2 + dy * ch, w2, h2), b, null);
+      }
+    }
+    return { best, box, quad, d: bd };
+  }
+  const api = { W, H, hash, features, setMean, bits, pop, crop, dist, locate, search, corners, grads, warp };
   if (typeof module !== 'undefined') module.exports = api; else root.CardHash = api;
 })(this);

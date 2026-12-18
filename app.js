@@ -398,8 +398,9 @@ $('scanBtn').onclick = () => $('scanFile').click();
 let HDB = null;
 async function hashDb() {
   if (HDB) return HDB;
-  if (!window.CardHash) await loadScript('cardhash.js?v=7');
-  const [ids, bin] = await Promise.all([fetch('data/hashes.json?v=2').then(r => r.json()), fetch('data/hashes.bin?v=2').then(r => r.arrayBuffer())]);
+  if (!window.CardHash) await loadScript('cardhash.js?v=8');
+  const [ids, bin, mean] = await Promise.all([fetch('data/hashes.json?v=3').then(r => r.json()), fetch('data/hashes.bin?v=3').then(r => r.arrayBuffer()), fetch('data/hashmean.json?v=3').then(r => r.json())]);
+  CardHash.setMean(mean);
   return (HDB = { ids, db: new Uint32Array(bin) });
 }
 // Bild schrittweise verkleinern (sauberer als ein großer Sprung) und Pixel holen
@@ -418,7 +419,7 @@ function shrink(src, sw, sh, max, crop) {
 function pixelsOf(c) { return c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data; }
 // Beste Treffer: [{ id, d }] sortiert, kleiner Abstand = ähnlicher
 function topHits(best, n = 30) {
-  const r = []; for (let i = 0; i < best.length; i++) if (best[i] < 40) r.push(i);
+  const r = []; for (let i = 0; i < best.length; i++) if (best[i] < 34) r.push(i);
   return r.sort((a, b) => best[a] - best[b]).slice(0, n).map(i => ({ id: HDB.ids[i], d: best[i] }));
 }
 // Treffer an die Sprache anpassen: japanische Bilder haben eigene IDs („ja:M6-079“)
@@ -444,15 +445,15 @@ async function scanImage(src, sw, sh, lang, say, hint) {
   if (box) { const [x, y, w, h] = box.map(v => v / k), m = .04; const cx = Math.max(0, x - w * m), cy = Math.max(0, y - h * m); cardImg = shrink(src, sw, sh, 1600, [cx, cy, Math.min(sw - cx, w * (1 + 2 * m)), Math.min(sh - cy, h * (1 + 2 * m))]); cw = cardImg.width; ch = cardImg.height; }
   const d0 = hits[0]?.d ?? 99, gap = (hits[1]?.d ?? 99) - d0;
   // Eindeutig: sehr ähnlich und klar besser als die nächste Karte
-  if (d0 <= 24 && gap >= 6) return showHits(lang, hits, say, hits[0].id);
+  if (d0 <= 22 && gap >= 6) return showHits(lang, hits, say, hits[0].id);
   // Sonst die Kartennummer lesen und damit entscheiden (z. B. gleiche Grafik in mehreren Sets)
-  if (d0 <= 36) {
+  if (d0 <= 34) {
     say('<span class="spin"></span>Mehrere ähnliche Karten – lese die Nummer …');
     const nums = await readNums(cardImg, lang).catch(() => []);
     const near = hits.filter(h => h.d <= d0 + 8);
     const pick = near.find(h => nums.some(([nr]) => nr === numOf(h.id)));
     if (pick) return showHits(lang, [pick, ...hits.filter(h => h !== pick)], say, pick.id);
-    if (d0 <= 28) return showHits(lang, hits, say, null);
+    if (d0 <= 26) return showHits(lang, hits, say, null);
   }
   // Bild-Abgleich unsicher → Texterkennung (Name + Nummer), Bild-Treffer als Bonus
   return ocrScan(cardImg, cw, ch, lang, say, hits);
@@ -532,9 +533,9 @@ async function camTick() {
     const small = shrink(v, v.videoWidth, v.videoHeight, 420, [hx * v.videoWidth, hy * v.videoHeight, hw * v.videoWidth, hh * v.videoHeight]);
     const { best } = CardHash.search(HDB.db, pixelsOf(small), small.width, small.height, [0, 0, 1, 1]);
     const hits = topHits(best, 3), d0 = hits[0]?.d ?? 99;
-    $('camFrame').classList.toggle('ok', d0 <= 22);
-    if (d0 <= 22 && hits[0].id === cam.last) cam.same++; else { cam.same = 0; cam.last = hits[0]?.id; }
-    $('camHint').textContent = d0 <= 22 ? 'Erkannt – kurz stillhalten …' : 'Karte in den Rahmen halten';
+    $('camFrame').classList.toggle('ok', d0 <= 20);
+    if (d0 <= 20 && hits[0].id === cam.last) cam.same++; else { cam.same = 0; cam.last = hits[0]?.id; }
+    $('camHint').textContent = d0 <= 20 ? 'Erkannt – kurz stillhalten …' : 'Karte in den Rahmen halten';
     // zweimal hintereinander dieselbe Karte → fertig
     if (cam.same >= 1) await camFinish();
   } catch (e) { console.error(e); }
