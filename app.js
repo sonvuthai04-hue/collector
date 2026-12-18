@@ -776,17 +776,48 @@ function openSealed(it) {
 }
 
 // ---------- Preise aktualisieren ----------
+// Alle Kartenpreise frisch von Cardmarket (über TCGdex). Von Hand eingetragene Preise bleiben.
+let refreshing = null;
+function refreshPrices(onStep) {
+  if (refreshing) return refreshing;
+  return (refreshing = (async () => {
+    const list = items.filter(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell');
+    // gleiche Karte nur einmal laden
+    const keys = [...new Set(list.map(c => c.lang + '|' + c.cardId))], prices = {};
+    let done = 0, ok = 0;
+    const run = async () => { while (keys.length) { const k = keys.shift(), [l, id] = k.split('|'); try { prices[k] = cmPrice(await getCard(l, id, true)); ok++; } catch (e) { } onStep?.(++done, done + keys.length); } };
+    await Promise.all(Array.from({ length: 6 }, run));
+    let changed = 0;
+    for (const c of list) { const p = prices[c.lang + '|' + c.cardId]; if (p && Math.abs(p.v - c.price) >= .005) { c.price = p.v; changed++; } if (p) c.priced = today(); }
+    persist();
+    return { changed, total: done, ok };
+  })().finally(() => { refreshing = null; }));
+}
 $('refreshAll').onclick = async () => {
-  const list = items.filter(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell');
   const m = $('refreshMsg'); m.hidden = false;
-  if (!list.length) { m.textContent = 'Keine Karten mit Cardmarket-Preis zum Aktualisieren. (Von Hand eingetragene Preise bleiben unverändert.)'; return; }
-  $('refreshAll').disabled = true; let done = 0, changed = 0;
-  const work = list.slice();
-  const run = async () => { while (work.length) { const c = work.shift(); try { const card = await getCard(c.lang, c.cardId, true); const p = cmPrice(card); if (p && Math.abs(p.v - c.price) >= .005) { c.price = p.v; c.priced = today(); changed++; } } catch (e) { } m.textContent = `Aktualisiere … ${++done} / ${list.length}`; } };
-  await Promise.all([run(), run(), run(), run()]);
-  persist(); $('refreshAll').disabled = false;
-  m.textContent = `Fertig: ${changed} Preise geändert. Von Hand eingetragene Preise wurden nicht überschrieben.`;
+  if (!items.some(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell')) { m.textContent = 'Keine Karten mit Cardmarket-Preis zum Aktualisieren. (Von Hand eingetragene Preise bleiben unverändert.)'; return; }
+  $('refreshAll').disabled = true;
+  const r = await refreshPrices((d, t) => m.textContent = `Aktualisiere … ${d} / ${t}`);
+  if (r.ok) { settings.priceDay = today(); settings.priceAt = Date.now(); save(K.set, settings); }
+  $('refreshAll').disabled = false;
+  m.textContent = r.ok ? `Fertig: ${r.changed} Preise geändert. Von Hand eingetragene Preise wurden nicht überschrieben.` : 'Keine Verbindung – bitte später nochmal versuchen.';
+  showPriceDay();
 };
+// Einmal am Tag beim ersten Öffnen automatisch
+function showPriceDay() {
+  const el = $('priceDay'); if (!el) return;
+  el.textContent = settings.priceAt ? `Preise zuletzt aktualisiert: ${new Date(settings.priceAt).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} Uhr` : '';
+}
+async function dailyPrices() {
+  if (settings.priceDay === today() || refreshing || !navigator.onLine) return;
+  if (!items.some(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell')) return;
+  const bar = $('upd'); bar.hidden = false;
+  const r = await refreshPrices((d, t) => { $('updTxt').textContent = `Preise werden aktualisiert … ${d} / ${t}`; $('updBar').style.width = Math.round(d / t * 100) + '%'; });
+  bar.hidden = true; $('updBar').style.width = '0';
+  if (r.ok) { settings.priceDay = today(); settings.priceAt = Date.now(); save(K.set, settings); toast(r.changed ? `Preise aktualisiert – ${r.changed} geändert.` : 'Preise aktualisiert.'); }
+  showPriceDay();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) dailyPrices(); });
 
 // ---------- Sicherung ----------
 const toDataUrl = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
@@ -819,5 +850,7 @@ hydrate(document.body);
 loadLogos();
 const start = location.hash.slice(1);
 if (document.getElementById('p-' + start) || start === 'sealed') tab(start);
+showPriceDay();
+setTimeout(dailyPrices, 600);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
 }

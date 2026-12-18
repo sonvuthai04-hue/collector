@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-512.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <header>
@@ -115,6 +115,7 @@
   </div>
   <div class="act"><button id="refreshAll">Alle Kartenpreise aktualisieren</button></div>
   <div id="refreshMsg" class="msg" hidden></div>
+  <p class="note" id="priceDay"></p>
  </section>
 
  <!-- Einstellungen -->
@@ -135,6 +136,7 @@
  </section>
 </main>
 
+<div id="upd" class="upd" hidden><span id="updTxt">Preise werden aktualisiert …</span><i id="updBar"></i></div>
 <div id="cam" hidden>
  <video id="camVid" playsinline muted autoplay></video>
  <div class="camframe" id="camFrame"><i></i><i></i><i></i><i></i></div>
@@ -143,6 +145,6 @@
 </div>
 <dialog id="dlg"><div class="dlg" id="dlgBody"></div></dialog>
 <div id="toast" class="toast" hidden></div>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>
