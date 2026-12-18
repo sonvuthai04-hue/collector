@@ -195,13 +195,49 @@ document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(b.d
 let kindF = '';
 document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { kindF = b.dataset.k; document.querySelectorAll('[data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); });
 
+// ---------- Sealed: eigene Grafik + eigene Fotos ----------
+// Eigene Produktgrafik (keine Original-Verpackung): Form je Produktart, Set-Logo, Farbe aus dem Set-Namen
+const SHAPE = { 'Booster': 'pack', 'Booster-Display': 'display', 'Top-Trainer-Box (ETB)': 'etb', 'Kollektion / Box': 'coll', 'Tin': 'tin', 'Blister': 'blister', 'Booster-Bundle': 'bundle' };
+const SHORT = { 'Top-Trainer-Box (ETB)': 'Top-Trainer-Box', 'Kollektion / Box': 'Kollektion' };
+function sealArt(it) {
+  let h = 0; for (const ch of String(it.setName || it.name)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const shape = SHAPE[it.ptype] || 'other', label = SHORT[it.ptype] || it.ptype || 'Sealed';
+  const lg = it.setLogo || LOGOS.m[it.setId] ? setLogo(it.setId, it.setLogo, it.setName || it.name, 'sa-logo') : `<span class="sa-name">${esc(it.setName || it.name)}</span>`;
+  return `<div class="sa sa-${shape}" style="--h:${h}"><div class="sa-box">${lg}<span class="sa-type">${esc(label)}</span></div></div>`;
+}
+// Fotos liegen im Browser-Speicher (IndexedDB), nicht im Netz
+const PH = { db: null, urls: {} };
+function phDb() {
+  return PH.db || (PH.db = new Promise((res, rej) => { const r = indexedDB.open('kb-photos', 1); r.onupgradeneeded = () => r.result.createObjectStore('p'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+}
+async function phOp(mode, fn) { const db = await phDb(); return new Promise((res, rej) => { const t = db.transaction('p', mode), q = fn(t.objectStore('p')); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); }
+const phGet = id => phOp('readonly', s => s.get(id));
+const phPut = (id, blob) => phOp('readwrite', s => s.put(blob, id));
+const phDel = id => phOp('readwrite', s => s.delete(id));
+async function phUrl(id) { if (PH.urls[id]) return PH.urls[id]; const b = await phGet(id).catch(() => null); return b ? (PH.urls[id] = URL.createObjectURL(b)) : ''; }
+// Foto verkleinern (max. 900 px, JPEG) → wenig Speicher
+async function phShrink(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const s = Math.min(1, 900 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', .82));
+}
+async function phSet(it, file) {
+  const blob = await phShrink(file); await phPut(it.id, blob);
+  if (PH.urls[it.id]) URL.revokeObjectURL(PH.urls[it.id]); delete PH.urls[it.id];
+  it.photo = true; persist(); navigator.storage?.persist?.();
+}
+async function phRemove(it) { await phDel(it.id).catch(() => {}); delete PH.urls[it.id]; it.photo = false; persist(); }
+function hydratePhotos(root) { root.querySelectorAll('img[data-photo]:not([src])').forEach(async el => { const u = await phUrl(el.dataset.photo); if (u) el.src = u; else el.remove(); }); }
+
 // ---------- Kachel ----------
 function tile(c, { miss = false, q = 0 } = {}) {
   const s = kindOf(c) === 'sealed';
   const src = s ? '' : img(c.img || IMGS[c.cardId]);
   const need = !s && !src && c.cardId;
   return `<button class="pc ${miss ? 'miss' : ''}" data-open="${esc(c.id)}" data-lang="${esc(c.lang || '')}" data-card="${esc(c.cardId || '')}">
-   <div class="art"${need ? ` data-need="${esc(c.cardId)}" data-lang="${esc(c.lang)}"` : ''}>${s ? BOX : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
+   <div class="art"${need ? ` data-need="${esc(c.cardId)}" data-lang="${esc(c.lang)}"` : ''}>${s ? sealArt(c) + (c.photo ? `<img data-photo="${esc(c.id)}" alt="${esc(c.name)}">` : '') : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
     ${c.lang ? `<span class="tag l">${esc(c.lang.toUpperCase())}</span>` : ''}${(q || +c.qty) > 1 ? `<span class="tag q">×${q || +c.qty}</span>` : ''}</div>
    <div class="info"><div class="nm">${esc(c.name)}</div><div class="meta"><span>${esc(s ? (c.ptype || 'Sealed') : (c.localId || ''))}</span>${miss ? '' : `<span class="val">${c.price ? eur(c.price) : '–'}</span>`}</div></div></button>`;
 }
@@ -711,6 +747,8 @@ async function fillSetList() {
   $('eSetList').innerHTML = sealSets.map(s => `<option value="${esc(s.name)}">`).join('');
 }
 $('eLang').addEventListener('change', fillSetList);
+$('ePhBtn').onclick = () => $('ePhoto').click();
+$('ePhoto').onchange = () => $('ePhName').textContent = $('ePhoto').files[0] ? '✓ ' + $('ePhoto').files[0].name : '';
 $('sealForm').onsubmit = async e => {
   e.preventDefault();
   const name = $('eName').value.trim(); if (!name) return;
@@ -718,17 +756,23 @@ $('sealForm').onsubmit = async e => {
   const ref = items.find(c => c.setName && c.setName.toLowerCase() === setName.toLowerCase() && c.lang === lang);
   const ds = sealSets.find(s => s.name.toLowerCase() === setName.toLowerCase());
   let full = null; if (ds && !ref) full = await getSet(lang, ds.id).catch(() => null);
-  items.push({ id: uid(), kind: 'sealed', name, ptype: $('eType').value, setName, setId: ref?.setId || ds?.id || '', setLogo: ref?.setLogo || ds?.logo || '', rel: ref?.rel || (full?.releaseDate || '').slice(0, 10), official: ref?.official || ds?.cardCount?.official || 0, lang, cond: $('eCond').value, qty: Math.max(1, parseInt($('eQty').value) || 1), price: Math.max(0, parseFloat($('ePrice').value) || 0), cm: cmSearch(name), added: Date.now(), priced: today() });
-  persist(); e.target.reset(); $('eLang').value = lang; updECM(); toast(`${name} ist in deiner Sammlung.`);
+  const it = { id: uid(), kind: 'sealed', name, ptype: $('eType').value, setName, setId: ref?.setId || ds?.id || '', setLogo: ref?.setLogo || ds?.logo || '', rel: ref?.rel || (full?.releaseDate || '').slice(0, 10), official: ref?.official || ds?.cardCount?.official || 0, lang, cond: $('eCond').value, qty: Math.max(1, parseInt($('eQty').value) || 1), price: Math.max(0, parseFloat($('ePrice').value) || 0), cm: cmSearch(name), added: Date.now(), priced: today() };
+  items.push(it);
+  const pf = $('ePhoto').files[0]; if (pf) await phSet(it, pf).catch(() => toast('Foto konnte nicht gespeichert werden.'));
+  persist(); e.target.reset(); $('ePhName').textContent = ''; $('eLang').value = lang; updECM(); toast(`${name} ist in deiner Sammlung.`);
 };
 function openSealed(it) {
-  $('dlgBody').innerHTML = `<div style="display:grid;place-items:center">${BOX}</div><div><h2>${esc(it.name)}</h2><p class="note">${[it.ptype, it.setName, LANGS[it.lang], it.cond].filter(Boolean).map(esc).join(' · ')}</p>
+  $('dlgBody').innerHTML = `<div><div class="art dart">${sealArt(it)}${it.photo ? `<img data-photo="${esc(it.id)}" alt="${esc(it.name)}">` : ''}</div>
+   <div class="act phact"><button class="ghost" id="dPh" type="button">${it.photo ? 'Foto ändern' : 'Eigenes Foto'}</button>${it.photo ? '<button class="ghost" id="dPhDel" type="button">Foto entfernen</button>' : ''}<input type="file" id="dPhFile" accept="image/*" hidden></div></div><div><h2>${esc(it.name)}</h2><p class="note">${[it.ptype, it.setName, LANGS[it.lang], it.cond].filter(Boolean).map(esc).join(' · ')}</p>
    <div class="form"><label>Anzahl<input id="dQty" type="number" min="1" value="${+it.qty || 1}"></label><label>Wert pro Stück (€)<input id="dPrice" type="number" min="0" step="0.01" value="${(+it.price).toFixed(2)}"></label></div>
    <div class="act"><button class="sun" id="dSave">Speichern</button><a class="btn ghost" href="${esc(it.cm || cmSearch(it.name))}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a><button class="ghost" id="dDel">Entfernen</button><button class="ghost" id="dClose">Schließen</button></div></div>`;
-  $('dlg').showModal();
+  $('dlg').showModal(); hydratePhotos($('dlgBody'));
+  $('dPh').onclick = () => $('dPhFile').click();
+  $('dPhFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await phSet(it, f); openSealed(it); toast('Foto gespeichert.'); } catch (err) { toast('Foto konnte nicht gespeichert werden.'); } };
+  if ($('dPhDel')) $('dPhDel').onclick = async () => { await phRemove(it); openSealed(it); };
   $('dClose').onclick = () => $('dlg').close();
   $('dSave').onclick = () => { it.qty = Math.max(1, parseInt($('dQty').value) || 1); const np = Math.max(0, parseFloat($('dPrice').value) || 0); if (np !== it.price) it.priced = today(); it.price = np; persist(); $('dlg').close(); };
-  $('dDel').onclick = () => { if ($('dDel').dataset.sure) { items = items.filter(c => c !== it); persist(); $('dlg').close(); } else { $('dDel').dataset.sure = 1; $('dDel').textContent = 'Wirklich entfernen?'; } };
+  $('dDel').onclick = () => { if ($('dDel').dataset.sure) { items = items.filter(c => c !== it); if (it.photo) phDel(it.id).catch(() => {}); persist(); $('dlg').close(); } else { $('dDel').dataset.sure = 1; $('dDel').textContent = 'Wirklich entfernen?'; } };
 }
 
 // ---------- Preise aktualisieren ----------
@@ -745,8 +789,12 @@ $('refreshAll').onclick = async () => {
 };
 
 // ---------- Sicherung ----------
-$('exp').onclick = () => {
-  const blob = new Blob([JSON.stringify({ app: 'kartenbinder', v: 2, items, hist }, null, 1)], { type: 'application/json' });
+const toDataUrl = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+$('exp').onclick = async () => {
+  // eigene Fotos kommen mit in die Sicherung
+  const photos = {};
+  for (const it of items.filter(x => x.photo)) { const b = await phGet(it.id).catch(() => null); if (b) photos[it.id] = await toDataUrl(b); }
+  const blob = new Blob([JSON.stringify({ app: 'kartenbinder', v: 3, items, hist, photos }, null, 1)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `kartenbinder-${today()}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
@@ -758,6 +806,7 @@ $('imp').onchange = async e => {
     const d = JSON.parse(await f.text());
     if (!Array.isArray(d.items)) throw 0;
     items = d.items.filter(x => x && typeof x === 'object' && x.name); hist = Array.isArray(d.hist) ? d.hist : hist;
+    for (const [id, u] of Object.entries(d.photos && typeof d.photos === 'object' ? d.photos : {})) { if (typeof u === 'string' && u.startsWith('data:image/')) await phPut(id, await (await fetch(u)).blob()).catch(() => {}); delete PH.urls[id]; }
     persist(); m.textContent = `Sicherung geladen: ${items.length} Einträge.`;
   } catch (err) { m.textContent = 'Diese Datei ist keine gültige Kartenbinder-Sicherung.'; }
   e.target.value = '';
@@ -765,7 +814,7 @@ $('imp').onchange = async e => {
 
 // ---------- Start ----------
 render();
-new MutationObserver(() => hydrate(document.body)).observe(document.querySelector('main'), { childList: true, subtree: true });
+new MutationObserver(() => { hydrate(document.body); hydratePhotos(document.body); }).observe(document.querySelector('main'), { childList: true, subtree: true });
 hydrate(document.body);
 loadLogos();
 const start = location.hash.slice(1);

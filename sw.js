@@ -1,5 +1,5 @@
 // Hält die App-Dateien offline verfügbar; immer zuerst frisch aus dem Netz, Cache nur ohne Verbindung.
-const C = 'kb-v9', FILES = ['./', 'index.html', 'icon.svg', 'manifest.json'];
+const C = 'kb-v11', FILES = ['./', 'index.html', 'icon.svg', 'manifest.json'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
