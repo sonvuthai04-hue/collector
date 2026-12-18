@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-512.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
 <header>
@@ -108,7 +108,12 @@
  <!-- Wert -->
  <section class="panel" id="p-wert">
   <div class="two">
-   <div class="box"><h2 id="chartTitle">Wertverlauf</h2><svg id="chart" height="220" role="img" aria-label="Wertverlauf"></svg><p class="note">Ein Punkt pro Tag, an dem sich deine Sammlung oder Preise geändert haben.</p></div>
+   <div class="box chartbox"><h3>Wertverlauf</h3>
+    <div class="chead"><b class="num" id="cVal">0,00 €</b><span class="chg" id="cChg"></span><span class="note" id="cLbl"></span></div>
+    <svg id="chart" height="240" role="img" aria-label="Wertverlauf deiner Sammlung"></svg>
+    <div class="seg ranges" role="group" aria-label="Zeitraum"><button data-r="1W">1W</button><button data-r="1M" aria-pressed="true">1M</button><button data-r="3M">3M</button><button data-r="1J">1J</button><button data-r="Max">Max</button></div>
+    <p class="note">Jeden Tag ein Wert – die Preise werden täglich beim ersten Öffnen aktualisiert. Finger auf den Verlauf legen, um einzelne Tage zu sehen.</p>
+    <p class="note" id="cEst" hidden>Gestrichelt: geschätzt aus Cardmarket-Durchschnittspreisen (30 / 7 / 1 Tag), bevor echte Tageswerte vorlagen.</p></div>
    <div class="box"><h3>Wertvollste Stücke</h3><ol class="top" id="top"></ol></div>
    <div class="box"><h3>Wert nach Set</h3><div class="rows" id="bySet"></div></div>
    <div class="box"><h3>Karten, Sealed &amp; Sprachen</h3><div class="rows" id="byKind"></div><div class="rows" id="byLang" style="margin-top:20px"></div></div>
@@ -145,6 +150,6 @@
 </div>
 <dialog id="dlg"><div class="dlg" id="dlgBody"></div></dialog>
 <div id="toast" class="toast" hidden></div>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

@@ -60,7 +60,8 @@ const getCard = (lang, id, fresh) => api(`${lang}/cards/${encodeURIComponent(id)
 // Cardmarket-Preis aus TCGdex-Antwort (Trend, sonst Durchschnitt, sonst Tiefstpreis)
 function cmPrice(card) {
   const p = card?.pricing?.cardmarket; if (!p) return null;
-  for (const k of ['trend', 'avg', 'avg30', 'avg7', 'low']) if (typeof p[k] === 'number' && p[k] > 0) return { v: p[k], d: (p.updated || '').slice(0, 10) };
+  const num = k => typeof p[k] === 'number' && p[k] > 0 ? p[k] : null;
+  for (const k of ['trend', 'avg', 'avg30', 'avg7', 'low']) if (num(k)) return { v: p[k], d: (p.updated || '').slice(0, 10), a1: num('avg1'), a7: num('avg7'), a30: num('avg30') };
   return null;
 }
 // Cardmarket listet Produkte unter englischem Namen – deshalb mit englischem Namen suchen
@@ -312,18 +313,78 @@ function renderValue() {
   drawChart();
 }
 
-function drawChart() {
-  const svg = $('chart'), w = svg.clientWidth; if (!w) return; const H = 220, p = 34;
-  const h = hist.slice(-60);
-  if (h.length < 2) { svg.innerHTML = `<text x="${w / 2}" y="110" fill="#8d9a92" text-anchor="middle" font-size="15">Der Verlauf erscheint ab dem zweiten Tag.</text>`; return; }
-  const vs = h.map(x => x.v), mn = Math.min(...vs) * .9, mx = Math.max(...vs) * 1.05 || 1;
-  const X = i => p + i * (w - p * 2) / (h.length - 1), Y = v => H - p - (v - mn) / (mx - mn || 1) * (H - p * 2);
-  const pts = h.map((x, i) => X(i) + ',' + Y(x.v)).join(' ');
-  $('chartTitle').textContent = vs[vs.length - 1] >= vs[0] ? 'Deine Sammlung wächst' : 'Wertverlauf';
-  svg.innerHTML = `<polygon points="${X(0)},${H - p} ${pts} ${X(h.length - 1)},${H - p}" fill="#5fd3a0" opacity=".1"/><polyline points="${pts}" fill="none" stroke="#5fd3a0" stroke-width="2" stroke-linejoin="round"/>` +
-    h.map((x, i) => `<circle cx="${X(i)}" cy="${Y(x.v)}" r="3.5" fill="#0a0c0b" stroke="#5fd3a0" stroke-width="2"/>`).join('') +
-    `<text x="${X(0)}" y="${H - 8}" font-size="12" fill="#8d9a92">${esc(dm(h[0].d))}</text><text x="${X(h.length - 1)}" y="${H - 8}" font-size="12" text-anchor="end" fill="#8d9a92">${esc(dm(h[h.length - 1].d))}</text><text x="${X(h.length - 1)}" y="${Y(vs[vs.length - 1]) - 12}" font-size="14" font-weight="600" text-anchor="end" fill="#eef2ef">${esc(eur(vs[vs.length - 1]))}</text>`;
+// ---------- Wertverlauf wie ein Aktienkurs ----------
+let chartRange = '1M';
+const RANGES = { '1W': 7, '1M': 30, '3M': 91, '1J': 365, 'Max': 1e5 };
+const RLABEL = { '1W': 'seit 1 Woche', '1M': 'seit 1 Monat', '3M': 'seit 3 Monaten', '1J': 'seit 1 Jahr', 'Max': 'seit Beginn' };
+const dayMs = 864e5, dOf = s => new Date(s + 'T12:00:00'), dStr = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+// Tageswerte lückenlos (Tage ohne Eintrag übernehmen den letzten Wert); heute = aktueller Wert
+function series() {
+  const m = {}; hist.forEach(x => m[x.d] = x);
+  m[today()] = { d: today(), v: Math.round(total(items) * 100) / 100 };
+  const ds = Object.keys(m).sort(); if (!ds.length) return [];
+  const out = []; let last = null;
+  for (let t = dOf(ds[0]).getTime(), end = dOf(today()).getTime(); t <= end; t += dayMs) {
+    const k = dStr(t); if (m[k]) last = m[k]; if (!last) continue;
+    // zwischen geschätzten Punkten gleichmäßig verbinden, sonst letzten Wert übernehmen
+    let v = last.v;
+    if (last.e && !m[k]) { const nx = ds.find(d => d > k); if (nx) { const a = dOf(last.d).getTime(), b = dOf(nx).getTime(); v = last.v + (m[nx].v - last.v) * (t - a) / (b - a); } }
+    out.push({ d: k, v: Math.round(v * 100) / 100, e: last.e ? 1 : 0 });
+  }
+  return out;
 }
+const pct = (a, b) => b ? (a - b) / b * 100 : 0;
+const sign = n => (n > 0 ? '+' : n < 0 ? '−' : '±') ;
+function chartHead(cur, base, label) {
+  const diff = cur - base, up = diff >= 0;
+  $('cVal').textContent = eur(cur);
+  $('cChg').className = 'chg ' + (diff > 0 ? 'up' : diff < 0 ? 'down' : '');
+  $('cChg').textContent = `${sign(diff)}${eur(Math.abs(diff))} (${sign(diff)}${Math.abs(pct(cur, base)).toLocaleString('de-DE', { maximumFractionDigits: 1 })} %)`;
+  $('cLbl').textContent = label;
+  return up;
+}
+function drawChart() {
+  const svg = $('chart'), w = svg.clientWidth; if (!w) return;
+  const H = 240, pt = 16, pb = 28, pr = 58, pl = 6;
+  const all = series(), n = RANGES[chartRange], first = dStr(dOf(today()).getTime() - (n - 1) * dayMs);
+  let h = all.filter(x => x.d >= first);
+  if (h.length === 1) h = [{ ...h[0], d: dStr(dOf(h[0].d).getTime() - dayMs) }, h[0]];
+  document.querySelectorAll('[data-r]').forEach(b => b.setAttribute('aria-pressed', b.dataset.r === chartRange));
+  if (!h.length) { svg.innerHTML = ''; return; }
+  const cur = h[h.length - 1].v, base = h[0].v, up = chartHead(cur, base, RLABEL[chartRange]);
+  const col = cur > base ? 'var(--acc)' : cur < base ? 'var(--neg)' : 'var(--mute)';
+  const vs = h.map(x => x.v); let mn = Math.min(...vs), mx = Math.max(...vs);
+  if (mx - mn < Math.max(1, mx * .02)) { const c = (mx + mn) / 2, r = Math.max(1, mx * .02); mn = c - r; mx = c + r; }
+  const padV = (mx - mn) * .12; mn = Math.max(0, mn - padV); mx += padV;
+  const X = i => pl + i * (w - pl - pr) / Math.max(1, h.length - 1), Y = v => pt + (1 - (v - mn) / (mx - mn)) * (H - pt - pb);
+  const pts = h.map((x, i) => `${X(i).toFixed(1)},${Y(x.v).toFixed(1)}`);
+  // Hilfslinien mit €-Werten rechts
+  let grid = '';
+  for (let k = 0; k <= 3; k++) { const v = mn + (mx - mn) * k / 3, y = Y(v); grid += `<line x1="${pl}" x2="${w - pr}" y1="${y}" y2="${y}" stroke="#25302a" stroke-dasharray="2 4"/><text x="${w - pr + 8}" y="${y + 4}" font-size="11" fill="#8d9a92">${esc(eur(v).replace(/,\d\d /, ' '))}</text>`; }
+  // Datumsbeschriftung: Anfang, Mitte, Ende
+  const lab = [0, Math.floor((h.length - 1) / 2), h.length - 1].filter((v, i, a) => a.indexOf(v) === i).map((i, j, a) => `<text x="${X(i)}" y="${H - 8}" font-size="11" fill="#8d9a92" text-anchor="${j === 0 ? 'start' : j === a.length - 1 ? 'end' : 'middle'}">${esc(dm(h[i].d))}</text>`).join('');
+  // geschätzte Werte (aus Cardmarket-Durchschnitten) gestrichelt
+  const lastEst = h.map(x => x.e).lastIndexOf(1);
+  const line = (from, to, dash) => to > from ? `<polyline points="${pts.slice(from, to + 1).join(' ')}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"${dash ? ' stroke-dasharray="4 4" opacity=".7"' : ''}/>` : '';
+  svg.innerHTML = `<defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${up ? '#5fd3a0' : '#e0796b'}" stop-opacity=".28"/><stop offset="1" stop-color="${up ? '#5fd3a0' : '#e0796b'}" stop-opacity="0"/></linearGradient></defs>${grid}
+    <polygon points="${X(0)},${H - pb} ${pts.join(' ')} ${X(h.length - 1)},${H - pb}" fill="url(#cg)"/>
+    ${lastEst >= 0 ? line(0, lastEst + 1 < h.length ? lastEst + 1 : lastEst, true) + line(Math.min(lastEst + 1, h.length - 1), h.length - 1) : line(0, h.length - 1)}
+    <line x1="${pl}" x2="${w - pr}" y1="${Y(base)}" y2="${Y(base)}" stroke="#8d9a92" stroke-dasharray="1 3" opacity=".6"/>
+    <circle cx="${X(h.length - 1)}" cy="${Y(cur)}" r="4" fill="${col}"/>${lab}
+    <g id="cHover" style="display:none"><line id="cHl" y1="${pt}" y2="${H - pb}" stroke="#eef2ef" stroke-opacity=".5"/><circle id="cHc" r="5" fill="${col}" stroke="#0a0c0b" stroke-width="2"/></g>`;
+  $('cEst').hidden = lastEst < 0;
+  // Finger/Maus über den Verlauf → Wert an diesem Tag
+  const at = ev => { const r = svg.getBoundingClientRect(), x = (ev.touches?.[0] || ev).clientX - r.left; return Math.max(0, Math.min(h.length - 1, Math.round((x - pl) / ((w - pl - pr) / Math.max(1, h.length - 1))))); };
+  const show = ev => {
+    const i = at(ev), g = $('cHover'); g.style.display = '';
+    $('cHl').setAttribute('x1', X(i)); $('cHl').setAttribute('x2', X(i)); $('cHc').setAttribute('cx', X(i)); $('cHc').setAttribute('cy', Y(h[i].v));
+    chartHead(h[i].v, base, new Date(h[i].d + 'T12:00:00').toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' }) + (h[i].e ? ' · geschätzt' : ''));
+  };
+  const hide = () => { $('cHover').style.display = 'none'; chartHead(cur, base, RLABEL[chartRange]); };
+  svg.onpointerdown = svg.onpointermove = e => { if (e.pointerType === 'mouse' || e.buttons || e.type === 'pointerdown') show(e); };
+  svg.onpointerleave = svg.onpointerup = svg.onpointercancel = hide;
+}
+document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { chartRange = b.dataset.r; drawChart(); });
 const ro = new ResizeObserver(drawChart); ro.observe($('chart'));
 
 // ---------- Alle Sets ----------
@@ -821,6 +882,18 @@ function refreshPrices(onStep) {
     let changed = 0;
     for (const c of list) { const p = prices[c.lang + '|' + c.cardId]; if (p && Math.abs(p.v - c.price) >= .005) { c.price = p.v; changed++; } if (p) c.priced = today(); }
     persist();
+    // Rückblick schätzen: Wert der jetzigen Sammlung vor 30 / 7 / 1 Tag(en) aus den Cardmarket-Durchschnitten
+    // (nur für Tage ohne echten Eintrag; echte Tageswerte haben immer Vorrang)
+    if (ok) {
+      const est = key => items.reduce((s, c) => { const p = prices[c.lang + '|' + c.cardId]; const v = p && list.includes(c) ? (p[key] ?? p.v) : (+c.price || 0); return s + v * (+c.qty || 1); }, 0);
+      const firstReal = hist.filter(x => !x.e).map(x => x.d).sort()[0] || today();
+      for (const [days, key] of [[30, 'a30'], [7, 'a7'], [1, 'a1']]) {
+        const d = dStr(dOf(today()).getTime() - days * dayMs); if (d >= firstReal) continue;
+        const i = hist.findIndex(x => x.d === d), v = Math.round(est(key) * 100) / 100;
+        if (i < 0) hist.push({ d, v, e: 1 }); else if (hist[i].e) hist[i].v = v;
+      }
+      hist.sort((a, b) => a.d.localeCompare(b.d)); save(K.hist, hist); drawChart();
+    }
     return { changed, total: done, ok };
   })().finally(() => { refreshing = null; }));
 }

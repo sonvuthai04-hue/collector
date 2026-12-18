@@ -108,7 +108,7 @@ ol.top .l{display:flex;gap:12px;align-items:center;min-width:0}
 ol.top .r{text-align:right;flex:none}
 ol.top .num{color:var(--acc);display:block}
 ol.top a{font-size:13px}
-#chart{width:100%;display:block}
+#chart{width:100%;display:block;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:crosshair}
 
 /* dialog */
 dialog{border:1px solid var(--line);border-radius:6px;padding:0;max-width:min(720px,94vw);width:100%;background:var(--s1);color:var(--ink);max-height:92vh}
@@ -200,3 +200,10 @@ dialog::backdrop{background:rgba(0,0,0,.8)}
 /* gegradete Karten */
 .tag.g{left:auto;right:6px;top:auto;bottom:6px;background:#e8efe9;color:#0a0c0b;font-weight:700;z-index:2}
 .art .tag{z-index:2}
+
+/* Wertverlauf */
+.chead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin:-4px 0 12px}
+.chead b{font-size:clamp(26px,5vw,34px);font-weight:600;width:100%}
+.chg{font-weight:600;font-variant-numeric:tabular-nums}.chg.up{color:var(--acc)}.chg.down{color:var(--neg)}
+.ranges{margin:12px 0 4px;width:100%;display:flex}.ranges button{flex:1;padding:0 8px;min-height:38px}
+.chartbox{grid-column:1/-1}
