@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kartenbinder</title>
+<meta name="description" content="Private Sammel-App für Pokémon-Karten und Sealed-Produkte mit Kartenbildern, Sets und Cardmarket-Preisen.">
+<meta name="theme-color" content="#0c1d17">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kartenbinder">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-512.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+ <div class="wrap">
+  <div class="top">
+   <div class="brand">
+    <img src="icon.svg" alt="" width="48" height="48">
+    <div><h1>Kartenbinder</h1><div class="sub" id="lvl">Deine Sammlung</div></div>
+   </div>
+   <div class="topbtns"><button class="sun" data-go="suche">Karte hinzufügen</button></div>
+  </div>
+  <div class="stats">
+   <div class="stat"><b class="num" id="sTotal">0 €</b><span>Wert der Sammlung</span></div>
+   <div class="stat"><b class="num" id="sChange">±0 €</b><span id="sChangeL">seit letztem Stand</span></div>
+   <div class="stat"><b class="num" id="sCount">0</b><span id="sCountL">Karten · 0 Sealed</span></div>
+   <div class="stat"><b class="num" id="sSets">0</b><span>Sets in der Sammlung</span></div>
+  </div>
+ </div>
+</header>
+
+<nav class="wrap tabs" role="tablist">
+ <button role="tab" data-t="sammlung" aria-selected="true">Meine Sammlung</button>
+ <button role="tab" data-t="sets" aria-selected="false">Alle Sets</button>
+ <button role="tab" data-t="suche" aria-selected="false">Suchen &amp; hinzufügen</button>
+ <button role="tab" data-t="sealed" aria-selected="false">Sealed</button>
+ <button role="tab" data-t="wert" aria-selected="false">Wert</button>
+ <button role="tab" data-t="mehr" aria-selected="false">Einstellungen</button>
+</nav>
+
+<main class="wrap">
+ <!-- Sammlung -->
+ <section class="panel on" id="p-sammlung">
+  <div class="bar">
+   <div class="seg" role="group" aria-label="Art"><button aria-pressed="true" data-k="">Alles</button><button aria-pressed="false" data-k="card">Karten</button><button aria-pressed="false" data-k="sealed">Sealed</button></div>
+   <input id="q" type="search" placeholder="In deiner Sammlung suchen…" aria-label="Sammlung durchsuchen">
+   <select id="fLang" aria-label="Sprache filtern"></select>
+   <select id="sort" aria-label="Sortieren"><option value="rel">Neueste Sets zuerst</option><option value="old">Älteste Sets zuerst</option><option value="val">Sets nach Wert</option><option value="name">Sets A–Z</option></select>
+  </div>
+  <div id="coll"></div>
+ </section>
+
+ <!-- Alle Sets -->
+ <section class="panel" id="p-sets">
+  <div id="setsHead" class="bar">
+   <select id="setLang" aria-label="Sprache der Sets"></select>
+   <input id="setQ" type="search" placeholder="Set suchen…" aria-label="Set suchen">
+  </div>
+  <div id="setList" class="setgrid"></div>
+  <div id="setView" hidden></div>
+ </section>
+
+ <!-- Suche -->
+ <section class="panel" id="p-suche">
+  <form class="bar" id="searchForm">
+   <input id="sq" type="search" placeholder="Kartenname, z. B. Glurak" aria-label="Kartenname" required>
+   <select id="sLang" aria-label="Sprache"></select>
+   <button type="submit">Suchen</button>
+  </form>
+  <div class="scanbox">
+   <div><b>Karte scannen</b><span class="note">Karte flach hinlegen, von oben fotografieren, Nummer unten (z. B. 125/197) gut lesbar. Die Sprache oben auswählen.</span></div>
+   <button class="sun" id="scanBtn" type="button">Foto aufnehmen</button>
+   <input type="file" id="scanFile" accept="image/*" capture="environment" hidden>
+  </div>
+  <p class="note" id="sNote">Oder Name in der Sprache der Karte eingeben (deutsch: „Glurak“, englisch: „Charizard“). Tippe dann auf die Karte, um sie hinzuzufügen.</p>
+  <div id="sRes" class="grid"></div>
+ </section>
+
+ <!-- Sealed -->
+ <section class="panel" id="p-sealed">
+  <div class="two">
+   <form class="box" id="sealForm">
+    <h2>Sealed-Produkt hinzufügen</h2>
+    <div class="form">
+     <label class="full">Name<input id="eName" required placeholder="z. B. 151 Top-Trainer-Box"></label>
+     <label>Produktart<select id="eType"></select></label>
+     <label>Set<input id="eSet" placeholder="z. B. 151" list="eSetList"></label>
+     <label>Sprache<select id="eLang"></select></label>
+     <label>Zustand<select id="eCond"><option>Versiegelt</option><option>Geöffnet / leer</option></select></label>
+     <label>Anzahl<input id="eQty" type="number" min="1" value="1" inputmode="numeric"></label>
+     <label>Wert pro Stück (€)<input id="ePrice" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0,00"></label>
+    </div>
+    <datalist id="eSetList"></datalist>
+    <div class="act"><button type="submit">Hinzufügen</button><a class="btn ghost" id="eCM" target="_blank" rel="noopener" href="https://www.cardmarket.com/de/Pokemon">Preis auf Cardmarket nachsehen</a></div>
+    <p class="note">Für Sealed-Produkte gibt es keine freie Preisdatenbank. Schau den Trendpreis auf Cardmarket nach und trag ihn hier ein.</p>
+   </form>
+   <div class="box"><h2>Deine Sealed-Produkte</h2><div id="sealList" class="grid"></div></div>
+  </div>
+ </section>
+
+ <!-- Wert -->
+ <section class="panel" id="p-wert">
+  <div class="two">
+   <div class="box"><h2 id="chartTitle">Wertverlauf</h2><svg id="chart" height="220" role="img" aria-label="Wertverlauf"></svg><p class="note">Ein Punkt pro Tag, an dem sich deine Sammlung oder Preise geändert haben.</p></div>
+   <div class="box"><h3>Wertvollste Stücke</h3><ol class="top" id="top"></ol></div>
+   <div class="box"><h3>Wert nach Set</h3><div class="rows" id="bySet"></div></div>
+   <div class="box"><h3>Karten, Sealed &amp; Sprachen</h3><div class="rows" id="byKind"></div><div class="rows" id="byLang" style="margin-top:20px"></div></div>
+  </div>
+  <div class="act"><button id="refreshAll">Alle Kartenpreise aktualisieren</button></div>
+  <div id="refreshMsg" class="msg" hidden></div>
+ </section>
+
+ <!-- Einstellungen -->
+ <section class="panel" id="p-mehr">
+  <div class="two">
+   <div class="box">
+    <h2>Sicherung</h2>
+    <p class="note">Deine Sammlung liegt nur auf diesem Gerät (im Browser). Lade regelmäßig eine Sicherung herunter – damit kannst du sie auch auf ein anderes Gerät übertragen.</p>
+    <div class="act"><button id="exp">Sicherung herunterladen</button><button class="ghost" id="impBtn">Sicherung laden</button><input type="file" id="imp" accept="application/json,.json" hidden></div>
+    <div id="bMsg" class="msg" hidden></div>
+   </div>
+   <div class="box">
+    <h2>Standard</h2>
+    <div class="form"><label>Standardsprache für Suche &amp; Sets<select id="defLang"></select></label></div>
+    <p class="note" style="margin-top:20px">Kartendaten, Bilder und Preise: <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a> (freie Datenbank). Preise stammen von Cardmarket, soweit TCGdex sie liefert. Pokémon und alle Kartenbilder © Nintendo / Creatures / GAME FREAK / The Pokémon Company. Private, nicht-kommerzielle Nutzung.</p>
+   </div>
+  </div>
+ </section>
+</main>
+
+<dialog id="dlg"><div class="dlg" id="dlgBody"></div></dialog>
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

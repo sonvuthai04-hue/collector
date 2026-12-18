@@ -1,0 +1,476 @@
+// Kartenbinder – private Sammel-App. Daten: TCGdex (api.tcgdex.net), gespeichert im Browser (localStorage).
+{
+const API = 'https://api.tcgdex.net/v2/';
+const LANGS = { de: 'Deutsch', en: 'Englisch', ja: 'Japanisch', fr: 'Französisch', it: 'Italienisch', es: 'Spanisch' };
+const PTYPES = ['Booster', 'Booster-Display', 'Top-Trainer-Box (ETB)', 'Kollektion / Box', 'Tin', 'Blister', 'Booster-Bundle', 'Sonstiges'];
+const CONDS = ['Near Mint', 'Excellent', 'Good', 'Light Played', 'Played', 'Poor'];
+const K = { items: 'kb2-items', hist: 'kb2-hist', set: 'kb2-settings' };
+const BOX = '<svg viewBox="0 0 40 40" fill="none" stroke="#5fd3a0" stroke-width="1.5"><path d="M20 4 36 11v18L20 36 4 29V11z"/><path d="M4 11l16 7 16-7M20 18v18"/></svg>';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const eur = n => (+n || 0).toLocaleString('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: (+n || 0) >= 1000 ? 0 : 2 });
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const dm = d => String(d).split('-').reverse().slice(0, 2).join('.');
+const relTxt = r => r ? new Date(r.slice(0, 7) + '-15').toLocaleDateString('de-DE', { month: 'short', year: 'numeric' }) : '';
+const httpsOnly = u => /^https:\/\//.test(u || '') ? u : '';
+const img = (base, q = 'low') => httpsOnly(base) ? `${base}/${q}.webp` : '';
+const logo = base => httpsOnly(base) ? `${base}.webp` : '';
+const cmSearch = (name, extra) => 'https://www.cardmarket.com/de/Pokemon/Products/Search?searchString=' + encodeURIComponent([name, extra].filter(Boolean).join(' '));
+const uid = () => 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+function toast(t) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => el.hidden = true, 2600); }
+
+// ---------- Speicher ----------
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Speichern im Browser fehlgeschlagen.'); } };
+let items = load(K.items, []);
+let hist = load(K.hist, []);
+let settings = load(K.set, { lang: 'de' });
+function persist() {
+  save(K.items, items);
+  const d = today(), v = Math.round(total(items) * 100) / 100;
+  const i = hist.findIndex(x => x.d === d); i < 0 ? hist.push({ d, v }) : hist[i].v = v;
+  save(K.hist, hist);
+  render();
+}
+
+// ---------- API ----------
+const mem = {};
+async function api(path, { cache = true } = {}) {
+  if (cache && mem[path]) return mem[path];
+  const lsKey = 'kb2-c-' + path;
+  if (cache) { const c = load(lsKey, null); if (c && Date.now() - c.t < 864e5) return (mem[path] = c.v); }
+  const r = await fetch(API + path);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const v = await r.json();
+  mem[path] = v;
+  // kleine Antworten (Set-Listen) auch im Browser zwischenspeichern
+  if (cache && /\/sets\?|\/series\//.test(path)) save(lsKey, { t: Date.now(), v });
+  return v;
+}
+// Sets neueste zuerst, ohne die digitalen „TCG Pocket“-Sets
+async function getSets(lang) {
+  const [list, pocket] = await Promise.all([api(`${lang}/sets?sort:field=releaseDate&sort:order=DESC`), api(`${lang}/series/tcgp`).catch(() => null)]);
+  const skip = new Set((pocket?.sets || []).map(x => x.id));
+  return (Array.isArray(list) ? list : []).filter(x => !skip.has(x.id));
+}
+const getSet = (lang, id) => api(`${lang}/sets/${encodeURIComponent(id)}`);
+const getCard = (lang, id, fresh) => api(`${lang}/cards/${encodeURIComponent(id)}`, { cache: !fresh });
+
+// Cardmarket-Preis aus TCGdex-Antwort (Trend, sonst Durchschnitt, sonst Tiefstpreis)
+function cmPrice(card) {
+  const p = card?.pricing?.cardmarket; if (!p) return null;
+  for (const k of ['trend', 'avg', 'avg30', 'avg7', 'low']) if (typeof p[k] === 'number' && p[k] > 0) return { v: p[k], d: (p.updated || '').slice(0, 10) };
+  return null;
+}
+// Cardmarket listet Produkte unter englischem Namen – deshalb mit englischem Namen suchen
+const cmLink = enName => cmSearch(enName);
+
+// ---------- Hilfen ----------
+const kindOf = c => c.kind === 'sealed' ? 'sealed' : 'card';
+const val = c => (+c.price || 0) * (+c.qty || 1);
+const total = l => l.reduce((s, c) => s + val(c), 0);
+const count = l => l.reduce((s, c) => s + (+c.qty || 1), 0);
+const owned = (lang, cardId) => items.filter(c => kindOf(c) === 'card' && c.lang === lang && c.cardId === cardId);
+const langOpts = (first) => (first ? `<option value="">${first}</option>` : '') + Object.entries(LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+
+$('fLang').innerHTML = langOpts('Alle Sprachen');
+for (const id of ['setLang', 'sLang', 'eLang', 'defLang']) { $(id).innerHTML = langOpts(); $(id).value = settings.lang; }
+$('eType').innerHTML = PTYPES.map(x => `<option>${x}</option>`).join('');
+$('defLang').onchange = () => { settings.lang = $('defLang').value; save(K.set, settings); for (const id of ['setLang', 'sLang', 'eLang']) $(id).value = settings.lang; loadSets(); };
+
+// ---------- Tabs ----------
+function tab(t) {
+  document.querySelectorAll('[role=tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.t === t));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'p-' + t));
+  if (t === 'sets' && !$('setList').children.length) loadSets();
+  if (t === 'suche') setTimeout(() => $('sq').focus(), 50);
+  if (t === 'wert') drawChart();
+  if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+}
+document.querySelectorAll('[role=tab]').forEach(b => b.onclick = () => tab(b.dataset.t));
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) tab(g.dataset.go); });
+let kindF = '';
+document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { kindF = b.dataset.k; document.querySelectorAll('[data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); });
+
+// ---------- Kachel ----------
+function tile(c, { miss = false, q = 0 } = {}) {
+  const s = kindOf(c) === 'sealed';
+  const src = s ? '' : img(c.img);
+  return `<button class="pc ${miss ? 'miss' : ''}" data-open="${esc(c.id)}" data-lang="${esc(c.lang || '')}" data-card="${esc(c.cardId || '')}">
+   <div class="art">${s ? BOX : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
+    ${c.lang ? `<span class="tag l">${esc(c.lang.toUpperCase())}</span>` : ''}${(q || +c.qty) > 1 ? `<span class="tag q">×${q || +c.qty}</span>` : ''}</div>
+   <div class="info"><div class="nm">${esc(c.name)}</div><div class="meta"><span>${esc(s ? (c.ptype || 'Sealed') : (c.localId || ''))}</span>${miss ? '' : `<span class="val">${c.price ? eur(c.price) : '–'}</span>`}</div></div></button>`;
+}
+
+// ---------- Rendern ----------
+function render() {
+  const cards = items.filter(c => kindOf(c) === 'card'), seal = items.filter(c => kindOf(c) === 'sealed');
+  const tot = total(items);
+  $('sTotal').textContent = eur(tot);
+  $('sCount').textContent = count(cards);
+  $('sCountL').textContent = 'Karten · ' + count(seal) + ' Sealed';
+  $('sSets').textContent = new Set(items.map(c => c.lang + '|' + (c.setId || c.setName)).filter(x => !/\|$/.test(x))).size;
+  const prev = hist.length > 1 ? hist[hist.length - 2] : null, ch = prev ? tot - prev.v : 0;
+  $('sChange').textContent = (ch >= 0 ? '+' : '−') + eur(Math.abs(ch));
+  $('sChange').className = 'num ' + (ch > 0 ? 'up' : ch < 0 ? 'down' : '');
+  $('sChangeL').textContent = prev ? 'seit ' + dm(prev.d) : 'Verlauf startet heute';
+  $('lvl').textContent = items.length ? `${count(cards)} Karten in ${$('sSets').textContent} Sets` : 'Deine Sammlung';
+  $('eSetList').innerHTML = [...new Set(items.map(c => c.setName).filter(Boolean))].map(s => `<option value="${esc(s)}">`).join('');
+  renderColl(); renderSealed(); renderValue();
+  if (currentSet) renderSetView();
+}
+
+function renderColl() {
+  const q = $('q').value.toLowerCase(), fl = $('fLang').value, so = $('sort').value;
+  if (!items.length) { $('coll').innerHTML = `<div class="empty"><p>Deine Sammlung ist noch leer.</p><div class="act" style="justify-content:center;margin:0"><button class="sun" data-go="suche">Karte suchen</button><button class="ghost" data-go="sets">Sets durchstöbern</button></div></div>`; return; }
+  const g = items.filter(c => (!kindF || kindOf(c) === kindF) && (!fl || c.lang === fl) && (!q || [c.name, c.setName, c.localId, c.ptype].join(' ').toLowerCase().includes(q)));
+  const groups = {};
+  g.forEach(c => { const k = (c.lang || '') + '|' + (c.setId || c.setName || 'Ohne Set'); (groups[k] = groups[k] || []).push(c); });
+  const ent = Object.entries(groups).map(([k, cs]) => {
+    const withRel = cs.find(c => c.rel), withLogo = cs.find(c => c.setLogo), withOff = cs.find(c => c.official);
+    return { k, cs, name: cs.find(c => c.setName)?.setName || 'Ohne Set', lang: cs[0].lang, rel: withRel?.rel || '', logo: withLogo?.setLogo || '', official: withOff?.official || 0 };
+  });
+  ent.sort(so === 'name' ? (a, b) => a.name.localeCompare(b.name) : so === 'val' ? (a, b) => total(b.cs) - total(a.cs) :
+    (a, b) => { if (!a.rel !== !b.rel) return a.rel ? -1 : 1; return so === 'old' ? a.rel.localeCompare(b.rel) : b.rel.localeCompare(a.rel); });
+  if (!ent.length) { $('coll').innerHTML = '<div class="empty"><p>Nichts gefunden.</p></div>'; return; }
+  $('coll').innerHTML = ent.map(s => {
+    const cardsIn = s.cs.filter(c => kindOf(c) === 'card').sort((a, b) => (parseInt(a.localId) || 9999) - (parseInt(b.localId) || 9999) || String(a.localId).localeCompare(b.localId));
+    const sealIn = s.cs.filter(c => kindOf(c) === 'sealed');
+    const uniq = new Set(cardsIn.map(c => c.cardId)).size;
+    const setId = s.cs.find(c => c.setId)?.setId;
+    return `<details class="set" open><summary>
+      ${s.logo ? `<img class="logo" src="${esc(logo(s.logo))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span></span>'}
+      <h3>${esc(s.name)} <span class="lang">${esc((s.lang || '?').toUpperCase())}</span></h3><span class="sv">${eur(total(s.cs))}</span>
+      <span class="sm">${s.rel ? `<span>Erschienen ${esc(relTxt(s.rel))}</span>` : ''}<span>${count(cardsIn)} Karten${sealIn.length ? ' · ' + count(sealIn) + ' Sealed' : ''}</span>
+      ${s.official ? `<span>${uniq} / ${s.official} im Set</span><span class="prog"><i style="width:${Math.min(100, uniq / s.official * 100)}%"></i></span>` : ''}
+      ${setId ? `<a href="#sets" data-set="${esc(setId)}" data-setlang="${esc(s.lang)}">Ganzes Set ansehen</a>` : ''}</span></summary>
+      <div class="grid">${[...cardsIn, ...sealIn].map(c => tile(c)).join('')}</div></details>`;
+  }).join('');
+}
+['q', 'fLang', 'sort'].forEach(i => $(i).addEventListener('input', renderColl));
+
+function renderSealed() {
+  const s = items.filter(c => kindOf(c) === 'sealed');
+  $('sealList').innerHTML = s.length ? s.map(c => tile(c)).join('') : '<p class="note">Noch keine Sealed-Produkte.</p>';
+}
+
+function renderValue() {
+  const top = [...items].sort((a, b) => b.price - a.price).slice(0, 6);
+  $('top').innerHTML = top.map((c, i) => `<li><span class="l">${c.img ? `<img src="${esc(img(c.img))}" alt="">` : ''}<span><b>${i + 1}. ${esc(c.name)}</b><br><span class="note">${esc(c.setName || '')} · ${esc((c.lang || '').toUpperCase())}</span></span></span>
+    <span class="r"><b class="num">${eur(c.price)}</b><a href="${esc(c.cm || cmSearch(c.name, c.setName))}" target="_blank" rel="noopener">Cardmarket</a></span></li>`).join('') || '<li class="note">Noch keine Stücke.</li>';
+  const rows = m => { const e = Object.entries(m).sort((a, b) => b[1] - a[1]); const mx = e[0]?.[1] || 1; return e.map(([n, v]) => `<div><span title="${esc(n)}">${esc(n)}</span><span class="b"><i style="width:${v / mx * 100}%"></i></span><em>${eur(v)}</em></div>`).join('') || '<p class="note">Noch leer.</p>'; };
+  const by = f => { const m = {}; items.forEach(c => { const k = f(c); m[k] = (m[k] || 0) + val(c); }); return m; };
+  $('bySet').innerHTML = rows(by(c => (c.setName || 'Ohne Set') + ' ' + (c.lang || '').toUpperCase()));
+  $('byKind').innerHTML = rows(by(c => kindOf(c) === 'sealed' ? 'Sealed' : 'Karten'));
+  $('byLang').innerHTML = rows(by(c => LANGS[c.lang] || '?'));
+  drawChart();
+}
+
+function drawChart() {
+  const svg = $('chart'), w = svg.clientWidth; if (!w) return; const H = 220, p = 34;
+  const h = hist.slice(-60);
+  if (h.length < 2) { svg.innerHTML = `<text x="${w / 2}" y="110" fill="#8d9a92" text-anchor="middle" font-size="15">Der Verlauf erscheint ab dem zweiten Tag.</text>`; return; }
+  const vs = h.map(x => x.v), mn = Math.min(...vs) * .9, mx = Math.max(...vs) * 1.05 || 1;
+  const X = i => p + i * (w - p * 2) / (h.length - 1), Y = v => H - p - (v - mn) / (mx - mn || 1) * (H - p * 2);
+  const pts = h.map((x, i) => X(i) + ',' + Y(x.v)).join(' ');
+  $('chartTitle').textContent = vs[vs.length - 1] >= vs[0] ? 'Deine Sammlung wächst' : 'Wertverlauf';
+  svg.innerHTML = `<polygon points="${X(0)},${H - p} ${pts} ${X(h.length - 1)},${H - p}" fill="#5fd3a0" opacity=".1"/><polyline points="${pts}" fill="none" stroke="#5fd3a0" stroke-width="2" stroke-linejoin="round"/>` +
+    h.map((x, i) => `<circle cx="${X(i)}" cy="${Y(x.v)}" r="3.5" fill="#0a0c0b" stroke="#5fd3a0" stroke-width="2"/>`).join('') +
+    `<text x="${X(0)}" y="${H - 8}" font-size="12" fill="#8d9a92">${esc(dm(h[0].d))}</text><text x="${X(h.length - 1)}" y="${H - 8}" font-size="12" text-anchor="end" fill="#8d9a92">${esc(dm(h[h.length - 1].d))}</text><text x="${X(h.length - 1)}" y="${Y(vs[vs.length - 1]) - 12}" font-size="14" font-weight="600" text-anchor="end" fill="#eef2ef">${esc(eur(vs[vs.length - 1]))}</text>`;
+}
+const ro = new ResizeObserver(drawChart); ro.observe($('chart'));
+
+// ---------- Alle Sets ----------
+let setsCache = [], currentSet = null, onlyMissing = false;
+async function loadSets() {
+  const lang = $('setLang').value;
+  $('setView').hidden = true; $('setList').hidden = false; $('setQ').parentElement.hidden = false; currentSet = null;
+  $('setList').innerHTML = '<p class="note"><span class="spin"></span>Lade Sets …</p>';
+  try {
+    const list = await getSets(lang);
+    setsCache = list;
+    renderSetList();
+  } catch (e) { $('setList').innerHTML = '<div class="empty"><p>Sets konnten nicht geladen werden. Bist du online?</p></div>'; }
+}
+function renderSetList() {
+  const lang = $('setLang').value, q = $('setQ').value.toLowerCase();
+  const l = setsCache.filter(s => !q || String(s.name).toLowerCase().includes(q));
+  $('setList').innerHTML = l.map(s => {
+    const have = new Set(items.filter(c => c.lang === lang && c.setId === s.id).map(c => c.cardId)).size;
+    const off = s.cardCount?.official || 0;
+    return `<button class="st" data-set="${esc(s.id)}" data-setlang="${esc(lang)}">${s.logo ? `<img src="${esc(logo(s.logo))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span></span>'}
+      <span><b>${esc(s.name)}</b><span>${have ? `${have} / ${off || '?'} gesammelt` : `${off || s.cardCount?.total || '?'} Karten`}</span>${have && off ? `<span class="prog"><i style="width:${Math.min(100, have / off * 100)}%"></i></span>` : ''}</span></button>`;
+  }).join('') || '<p class="note">Keine Sets gefunden.</p>';
+}
+$('setLang').onchange = loadSets;
+$('setQ').oninput = renderSetList;
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-set]'); if (!b) return;
+  e.preventDefault();
+  tab('sets'); $('setLang').value = b.dataset.setlang;
+  openSet(b.dataset.setlang, b.dataset.set);
+});
+async function openSet(lang, id) {
+  $('setList').hidden = true; $('setQ').parentElement.hidden = true; $('setView').hidden = false;
+  $('setView').innerHTML = '<p class="note"><span class="spin"></span>Lade Set …</p>';
+  window.scrollTo({ top: 0 });
+  try { currentSet = { lang, data: await getSet(lang, id) }; renderSetView(); }
+  catch (e) { $('setView').innerHTML = '<div class="empty"><p>Set konnte nicht geladen werden.</p><button class="ghost" id="backSets">Zurück</button></div>'; $('backSets').onclick = loadSets; }
+}
+function renderSetView() {
+  const { lang, data: s } = currentSet;
+  const cards = s.cards || [];
+  const have = new Set(items.filter(c => c.lang === lang && c.setId === s.id).map(c => c.cardId));
+  const off = s.cardCount?.official || cards.length;
+  const shown = onlyMissing ? cards.filter(c => !have.has(c.id)) : cards;
+  $('setView').innerHTML = `<div class="vhead"><div class="t">${s.logo ? `<img src="${esc(logo(s.logo))}" alt="" onerror="this.remove()">` : ''}<div><h2 style="margin:0">${esc(s.name)}</h2>
+    <div class="note">${s.releaseDate ? 'Erschienen ' + esc(relTxt(s.releaseDate)) + ' · ' : ''}${have.size} / ${off} gesammelt${cards.length > off ? ` (+${cards.length - off} Secret)` : ''}</div></div></div>
+    <div class="act" style="margin:0"><div class="seg"><button aria-pressed="${!onlyMissing}" id="vAll">Alle</button><button aria-pressed="${onlyMissing}" id="vMiss">Fehlende</button></div><button class="ghost" id="backSets">Alle Sets</button></div></div>
+    <div class="grid">${shown.map(c => { const o = owned(lang, c.id); return tile({ id: '', name: c.name, img: c.image || (lang !== 'ja' && s.serie?.id ? `https://assets.tcgdex.net/en/${s.serie.id}/${s.id}/${c.localId}` : ''), localId: c.localId, lang, cardId: c.id, price: o[0]?.price }, { miss: !o.length, q: count(o) }); }).join('')}</div>`;
+  $('backSets').onclick = () => { currentSet = null; $('setView').hidden = true; $('setList').hidden = false; $('setQ').parentElement.hidden = false; renderSetList(); };
+  $('vAll').onclick = () => { onlyMissing = false; renderSetView(); };
+  $('vMiss').onclick = () => { onlyMissing = true; renderSetView(); };
+}
+
+// ---------- Suche ----------
+$('searchForm').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('sq').value.trim(), lang = $('sLang').value; if (!q) return;
+  $('sRes').innerHTML = ''; $('sNote').innerHTML = '<span class="spin"></span>Suche …';
+  try {
+    const [res, sets] = await Promise.all([api(`${lang}/cards?name=${encodeURIComponent(q)}`), getSets(lang).catch(() => [])]);
+    const setName = {}; (sets || []).forEach((s, i) => setName[s.id] = { n: s.name, i });
+    const list = (Array.isArray(res) ? res : []).filter(c => { const s = c.id.slice(0, c.id.lastIndexOf('-')); return setName[s]; });
+    // neueste Sets zuerst (Set-Liste ist bereits neu → alt sortiert)
+    const sid = c => c.id.slice(0, c.id.lastIndexOf('-'));
+    list.sort((a, b) => setName[sid(a)].i - setName[sid(b)].i || (parseInt(a.localId) || 0) - (parseInt(b.localId) || 0));
+    $('sNote').textContent = list.length ? `${list.length} Treffer${list.length > 120 ? ' – die ersten 120 werden gezeigt' : ''}. Tippe auf eine Karte.` : 'Keine Karte gefunden. Prüfe die Schreibweise und die Sprache.';
+    $('sRes').innerHTML = list.slice(0, 120).map(c => { const o = owned(lang, c.id); return tile({ id: '', name: c.name, img: c.image, localId: (setName[sid(c)]?.n || '') + ' ' + c.localId, lang, cardId: c.id, price: o[0]?.price }, { q: count(o) }); }).join('');
+  } catch (err) { $('sNote').textContent = 'Suche fehlgeschlagen. Bist du online?'; }
+};
+
+// ---------- Scan (Texterkennung läuft komplett auf dem Gerät) ----------
+const workers = {};
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); }); }
+// tl: 'eng' oder 'deu'. Ziffern liest das englische Modell zuverlässiger, Namen das passende Sprachmodell.
+async function getWorker(tl) {
+  if (workers[tl]) return workers[tl];
+  if (!window.Tesseract) await loadScript('vendor/tesseract/tesseract.min.js');
+  const base = new URL('vendor/tesseract/', location.href).href;
+  return (workers[tl] = Tesseract.createWorker(tl, 1, { workerPath: base + 'worker.min.js', corePath: base + 'core/', langPath: base + 'lang', gzip: true }));
+}
+// Bild verkleinern, Graustufen + Kontrast; optional nur ein Ausschnitt (relativ 0..1)
+function prep(bmp, crop = [0, 0, 1, 1], max = 1600, cap = 2.5) {
+  const [x, y, w, h] = [crop[0] * bmp.width, crop[1] * bmp.height, crop[2] * bmp.width, crop[3] * bmp.height];
+  const s = Math.min(cap, max / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * s); c.height = Math.round(h * s);
+  const g = c.getContext('2d'); g.drawImage(bmp, x, y, w, h, 0, 0, c.width, c.height);
+  const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+  for (let i = 0; i < a.length; i += 4) { let v = .299 * a[i] + .587 * a[i + 1] + .114 * a[i + 2]; v = Math.max(0, Math.min(255, (v - 128) * 1.6 + 128)); a[i] = a[i + 1] = a[i + 2] = v; }
+  g.putImageData(d, 0, 0); return c;
+}
+const NUM = /(?<![\dA-Za-z])(\d{1,3})\s*[\/|lI]\s*(\d{2,3})(?!\d)/;
+const normName = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+function lev(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] === b[j - 1] ? 0 : 1)); p = t; } }
+  return d[b.length];
+}
+// 1 = Name steht exakt auf dem Foto, 0.8 = fast (1–2 Lesefehler), sonst 0
+function nameScore(cardName, text) {
+  const n = normName(cardName).replace(/(ex|gx|vmax|vstar|v)$/, '');
+  if (n.length < 3) return 0;
+  const t = normName(text); if (t.includes(n)) return 1;
+  const tol = Math.max(1, Math.floor(n.length * .2));
+  const words = String(text).split(/\s+/).map(normName).filter(w => w.length >= 3);
+  for (let i = 0; i < words.length; i++) for (const w of [words[i], words[i] + (words[i + 1] || '')]) {
+    const ww = w.replace(/(ex|gx|vmax|vstar|v)$/, '');
+    if (Math.abs(ww.length - n.length) <= tol && lev(ww, n) <= tol) return .8;
+  }
+  return 0;
+}
+$('scanBtn').onclick = () => $('scanFile').click();
+$('scanFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const lang = $('sLang').value;
+  const note = $('sNote'); $('sRes').innerHTML = '';
+  const thumb = URL.createObjectURL(f);
+  const say = t => note.innerHTML = `<span class="scanprev"><img src="${thumb}" alt=""><span>${t}</span></span>`;
+  try {
+    say('<span class="spin"></span>Lade Texterkennung … (beim ersten Mal ein paar Sekunden)');
+    const [w, bmp] = await Promise.all([getWorker('eng'), createImageBitmap(f, { imageOrientation: 'from-image' })]);
+    say('<span class="spin"></span>Lese Karte …');
+    const sets = await getSets(lang);
+    const setIdx0 = {}; sets.forEach((s, i) => setIdx0[s.id] = i);
+    const offs = new Set(sets.map(s => s.cardCount?.official).filter(Boolean));
+    // 1) Kartennummer: schmale Streifen am unteren Rand, nur Ziffern und „/“ (links, dann rechts für ältere Karten)
+    await w.setParameters({ tessedit_char_whitelist: '0123456789/', tessedit_pageseg_mode: '11' });
+    const hits = {};
+    for (const x of [0, .45]) {
+      for (let y = .72; y <= .94; y += .02) {
+        const t = (await w.recognize(prep(bmp, [x, y, .5, .08], 2400, 4))).data.text;
+        for (const mm of t.matchAll(new RegExp(NUM.source, 'g'))) { const nr = parseInt(mm[1], 10), off = parseInt(mm[2], 10); if (nr > 0 && offs.has(off)) { const k = nr + '/' + off; hits[k] = (hits[k] || 0) + 1; } }
+      }
+      if (Object.keys(hits).length) break;
+    }
+    // häufigste und längste Lesung zuerst
+    const nums = Object.entries(hits).sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).slice(0, 4).map(([k]) => k.split('/').map(Number));
+    // 2) ganze Karte für den Namen
+    const wn = await getWorker(lang === 'de' ? 'deu' : 'eng');
+    if (wn === w) await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '3' });
+    const full = (await wn.recognize(prep(bmp))).data.text;
+    let cands = [];
+    for (const [nr, off] of nums) {
+      say(`<span class="spin"></span>Nummer erkannt: <b>${nr}/${off}</b> – suche passende Karte …`);
+      const ss = sets.filter(s => s.cardCount?.official === off).slice(0, 12);
+      const ids = [...new Set(ss.flatMap(s => [String(nr), String(nr).padStart(3, '0'), String(nr).padStart(2, '0')].map(l => `${s.id}-${l}`)))];
+      const got = await Promise.all(ids.map(id => getCard(lang, id).catch(() => null)));
+      cands.push(...got.filter(Boolean));
+    }
+    cands.forEach(c => c._s = nameScore(c.name, full));
+    // Nummer gelesen, aber kein Name passt → zusätzlich per Name suchen
+    if (cands.length && Math.max(...cands.map(c => c._s)) < .6) cands.push(...(await nameSearch()));
+    if (!cands.length) cands = await nameSearch();
+    async function nameSearch() {
+      // Fallback: Namenssuche mit dem längsten Wort aus der oberen Kartenhälfte
+      // Name steht oben auf der Karte: Wörter aus den ersten Zeilen, ohne ex/V/GX-Endung, auch Teile von Bindestrich-Namen
+      const lines = full.split('\n').filter(l => /[A-Za-zÄÖÜäöü]{3}/.test(l));
+      const clean = x => x.replace(/([a-zäöüß])[A-Z]{1,4}$/, '$1').replace(/-(ex|EX|GX|V|VMAX|VSTAR)$/, '');
+      const words = [];
+      for (const l of lines.slice(0, 2)) for (const x of l.split(/[^A-Za-zÄÖÜäöüß\-]+/)) { const y = clean(x); for (const z of [y, ...y.split('-')]) if (z.length >= 4 && !words.includes(z)) words.push(z); }
+      for (const wd of words.slice(0, 6)) {
+        const r = await api(`${lang}/cards?name=${encodeURIComponent(wd)}`).catch(() => []);
+        if (Array.isArray(r) && r.length && r.length < 200) return r.filter(c => setIdx0[c.id.slice(0, c.id.lastIndexOf('-'))] != null);
+      }
+      return [];
+    }
+    if (!cands.length) { say('Keine Karte erkannt. Tipp: näher ran, ohne Spiegelung, Nummer unten scharf – oder Namen oben eintippen.'); return; }
+    const seen = new Set(); cands = cands.filter(c => !seen.has(c.id) && seen.add(c.id));
+    cands.forEach(c => c._s = c._s ?? nameScore(c.name, full));
+    // Bonus, wenn eine (teilweise) gelesene Nummer zur Karte passt, z. B. „6/132“ bei Karte 086/132
+    const offOf = {}; sets.forEach(s => offOf[s.id] = s.cardCount?.official);
+    cands.forEach(c => { const sid = c.set?.id || c.id.slice(0, c.id.lastIndexOf('-')), ln = String(parseInt(c.localId, 10));
+      if (Object.keys(hits).some(k => { const [nr, off] = k.split('/'); return +off === offOf[sid] && ln.endsWith(nr); })) c._s += .3; });
+    cands.sort((a, b) => b._s - a._s || (setIdx0[a.set?.id] ?? 999) - (setIdx0[b.set?.id] ?? 999));
+    const setIdx = {}; sets.forEach(s => setIdx[s.id] = s.name);
+    const sid = c => c.set?.id || c.id.slice(0, c.id.lastIndexOf('-'));
+    const best = cands[0], sure = best._s >= .6 && (cands[1]?._s ?? 0) < best._s - .2;
+    say(sure ? `Erkannt: <b>${esc(best.name)}</b> (${esc(setIdx[sid(best)] || '')}). Prüfe die Karte und tippe auf „Zur Sammlung“.` : `${cands.length} mögliche Karten – tippe auf die richtige.`);
+    $('sRes').innerHTML = cands.slice(0, 40).map(c => { const o = owned(lang, c.id); return tile({ id: '', name: c.name, img: c.image, localId: (setIdx[sid(c)] || '') + ' ' + c.localId, lang, cardId: c.id, price: o[0]?.price }, { q: count(o) }); }).join('');
+    if (sure) openCard(lang, best.id);
+  } catch (err) { console.error(err); say('Scan fehlgeschlagen. Bitte nochmal versuchen oder den Namen eintippen.'); }
+};
+
+// ---------- Karten-Dialog ----------
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-open]'); if (!b) return;
+  const it = b.dataset.open && items.find(c => c.id === b.dataset.open);
+  if (it && kindOf(it) === 'sealed') return openSealed(it);
+  openCard(b.dataset.lang || it?.lang, b.dataset.card || it?.cardId, it);
+});
+async function openCard(lang, cardId, item) {
+  const body = $('dlgBody');
+  body.innerHTML = '<p class="note"><span class="spin"></span>Lade Karte …</p>';
+  $('dlg').showModal();
+  let card = null, en = null;
+  try { [card, en] = await Promise.all([getCard(lang, cardId), lang === 'en' || lang === 'ja' ? null : getCard('en', cardId).catch(() => null)]); } catch (e) { }
+  if (lang === 'en') en = card;
+  if (!card && !item) { body.innerHTML = '<div><p>Karte konnte nicht geladen werden.</p><button class="ghost" id="dClose">Schließen</button></div>'; $('dClose').onclick = () => $('dlg').close(); return; }
+  const name = card?.name || item.name, setName = card?.set?.name || item?.setName || '';
+  const mine = owned(lang, cardId);
+  const p = cmPrice(card);
+  const cm = card ? cmLink(en?.name || name) : (item.cm || cmSearch(name));
+  const cur = item || mine[0];
+  body.innerHTML = `<div>${card?.image || en?.image || item?.img ? `<img class="big" src="${esc(img(card?.image || en?.image || item.img, 'high'))}" alt="${esc(name)}" onerror="this.remove()">` : ''}</div>
+   <div><h2>${esc(name)}</h2>
+    <p class="note">${[setName, (card?.localId || item?.localId) && '#' + (card?.localId || item?.localId), card?.rarity, LANGS[lang]].filter(Boolean).map(esc).join(' · ')}</p>
+    <p>${p ? `Cardmarket: <b class="num" style="color:var(--acc)">${eur(p.v)}</b> <span class="note">${p.d ? '· Stand ' + esc(p.d.split('-').reverse().join('.')) : ''}</span>` : '<span class="note">Kein Cardmarket-Preis in der Datenbank – bitte selbst eintragen.</span>'}</p>
+    ${mine.length ? `<p class="note">In deiner Sammlung: ${count(mine)}×</p>` : ''}
+    <div class="form">
+     <label>Anzahl<input id="dQty" type="number" min="1" value="${+cur?.qty || 1}" inputmode="numeric"></label>
+     <label>Zustand<select id="dCond">${CONDS.map(c => `<option ${c === (cur?.cond || 'Near Mint') ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+     <label class="full">Wert pro Karte (€)<input id="dPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${(cur?.price ?? p?.v ?? '') === '' ? '' : (+(cur?.price ?? p.v)).toFixed(2)}"></label>
+    </div>
+    <div class="act">
+     <button class="sun" id="dSave">${cur ? 'Speichern' : 'Zur Sammlung'}</button>
+     <a class="btn ghost" href="${esc(cm)}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a>
+     ${cur ? '<button class="ghost" id="dDel">Entfernen</button>' : ''}
+     <button class="ghost" id="dClose">Schließen</button>
+    </div></div>`;
+  $('dClose').onclick = () => $('dlg').close();
+  $('dSave').onclick = async () => {
+    let setInfo = null;
+    if (card?.set?.id) { try { setInfo = await getSet(lang, card.set.id); } catch (e) { } }
+    const base = {
+      kind: 'card', lang, cardId, name, localId: card?.localId || cur?.localId || '', img: card?.image || en?.image || cur?.img || '', rarity: card?.rarity || cur?.rarity || '',
+      setId: card?.set?.id || cur?.setId || '', setName, setLogo: card?.set?.logo || setInfo?.logo || cur?.setLogo || '',
+      rel: (setInfo?.releaseDate || cur?.rel || '').slice(0, 10), official: setInfo?.cardCount?.official || card?.set?.cardCount?.official || cur?.official || 0,
+      qty: Math.max(1, parseInt($('dQty').value) || 1), cond: $('dCond').value, price: Math.max(0, parseFloat($('dPrice').value) || 0), cm,
+      priceSrc: p && Math.abs((parseFloat($('dPrice').value) || 0) - p.v) < .005 ? 'cardmarket' : 'manuell', priced: today()
+    };
+    if (cur) Object.assign(cur, base); else items.push({ id: uid(), added: Date.now(), ...base });
+    persist(); $('dlg').close(); toast(cur ? 'Gespeichert.' : `${name} ist in deiner Sammlung.`);
+  };
+  if (cur) $('dDel').onclick = () => { if ($('dDel').dataset.sure) { items = items.filter(c => c !== cur); persist(); $('dlg').close(); toast('Entfernt.'); } else { $('dDel').dataset.sure = 1; $('dDel').textContent = 'Wirklich entfernen?'; } };
+}
+
+// ---------- Sealed ----------
+const updECM = () => $('eCM').href = cmSearch($('eName').value);
+$('eName').addEventListener('input', updECM);
+$('sealForm').onsubmit = e => {
+  e.preventDefault();
+  const name = $('eName').value.trim(); if (!name) return;
+  const setName = $('eSet').value.trim(), lang = $('eLang').value;
+  const ref = items.find(c => c.setName && c.setName.toLowerCase() === setName.toLowerCase() && c.lang === lang);
+  items.push({ id: uid(), kind: 'sealed', name, ptype: $('eType').value, setName, setId: ref?.setId || '', setLogo: ref?.setLogo || '', rel: ref?.rel || '', official: ref?.official || 0, lang, cond: $('eCond').value, qty: Math.max(1, parseInt($('eQty').value) || 1), price: Math.max(0, parseFloat($('ePrice').value) || 0), cm: cmSearch(name), added: Date.now(), priced: today() });
+  persist(); e.target.reset(); $('eLang').value = settings.lang; updECM(); toast(`${name} hinzugefügt.`);
+};
+function openSealed(it) {
+  $('dlgBody').innerHTML = `<div style="display:grid;place-items:center">${BOX}</div><div><h2>${esc(it.name)}</h2><p class="note">${[it.ptype, it.setName, LANGS[it.lang], it.cond].filter(Boolean).map(esc).join(' · ')}</p>
+   <div class="form"><label>Anzahl<input id="dQty" type="number" min="1" value="${+it.qty || 1}"></label><label>Wert pro Stück (€)<input id="dPrice" type="number" min="0" step="0.01" value="${(+it.price).toFixed(2)}"></label></div>
+   <div class="act"><button class="sun" id="dSave">Speichern</button><a class="btn ghost" href="${esc(it.cm || cmSearch(it.name))}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a><button class="ghost" id="dDel">Entfernen</button><button class="ghost" id="dClose">Schließen</button></div></div>`;
+  $('dlg').showModal();
+  $('dClose').onclick = () => $('dlg').close();
+  $('dSave').onclick = () => { it.qty = Math.max(1, parseInt($('dQty').value) || 1); const np = Math.max(0, parseFloat($('dPrice').value) || 0); if (np !== it.price) it.priced = today(); it.price = np; persist(); $('dlg').close(); };
+  $('dDel').onclick = () => { if ($('dDel').dataset.sure) { items = items.filter(c => c !== it); persist(); $('dlg').close(); } else { $('dDel').dataset.sure = 1; $('dDel').textContent = 'Wirklich entfernen?'; } };
+}
+
+// ---------- Preise aktualisieren ----------
+$('refreshAll').onclick = async () => {
+  const list = items.filter(c => kindOf(c) === 'card' && c.cardId && c.priceSrc !== 'manuell');
+  const m = $('refreshMsg'); m.hidden = false;
+  if (!list.length) { m.textContent = 'Keine Karten mit Cardmarket-Preis zum Aktualisieren. (Von Hand eingetragene Preise bleiben unverändert.)'; return; }
+  $('refreshAll').disabled = true; let done = 0, changed = 0;
+  const work = list.slice();
+  const run = async () => { while (work.length) { const c = work.shift(); try { const card = await getCard(c.lang, c.cardId, true); const p = cmPrice(card); if (p && Math.abs(p.v - c.price) >= .005) { c.price = p.v; c.priced = today(); changed++; } } catch (e) { } m.textContent = `Aktualisiere … ${++done} / ${list.length}`; } };
+  await Promise.all([run(), run(), run(), run()]);
+  persist(); $('refreshAll').disabled = false;
+  m.textContent = `Fertig: ${changed} Preise geändert. Von Hand eingetragene Preise wurden nicht überschrieben.`;
+};
+
+// ---------- Sicherung ----------
+$('exp').onclick = () => {
+  const blob = new Blob([JSON.stringify({ app: 'kartenbinder', v: 2, items, hist }, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `kartenbinder-${today()}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+$('impBtn').onclick = () => $('imp').click();
+$('imp').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const m = $('bMsg'); m.hidden = false;
+  try {
+    const d = JSON.parse(await f.text());
+    if (!Array.isArray(d.items)) throw 0;
+    items = d.items.filter(x => x && typeof x === 'object' && x.name); hist = Array.isArray(d.hist) ? d.hist : hist;
+    persist(); m.textContent = `Sicherung geladen: ${items.length} Einträge.`;
+  } catch (err) { m.textContent = 'Diese Datei ist keine gültige Kartenbinder-Sicherung.'; }
+  e.target.value = '';
+};
+
+// ---------- Start ----------
+render();
+const start = location.hash.slice(1);
+if (document.getElementById('p-' + start)) tab(start);
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+}
