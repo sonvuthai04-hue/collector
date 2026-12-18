@@ -351,8 +351,8 @@ $('scanBtn').onclick = () => $('scanFile').click();
 let HDB = null;
 async function hashDb() {
   if (HDB) return HDB;
-  if (!window.CardHash) await loadScript('cardhash.js');
-  const [ids, bin] = await Promise.all([fetch('data/hashes.json').then(r => r.json()), fetch('data/hashes.bin').then(r => r.arrayBuffer())]);
+  if (!window.CardHash) await loadScript('cardhash.js?v=6');
+  const [ids, bin] = await Promise.all([fetch('data/hashes.json?v=1').then(r => r.json()), fetch('data/hashes.bin?v=1').then(r => r.arrayBuffer())]);
   return (HDB = { ids, db: new Uint32Array(bin) });
 }
 // Bild schrittweise verkleinern (sauberer als ein großer Sprung) und Pixel holen
@@ -483,20 +483,39 @@ async function camTick() {
   } catch (e) { console.error(e); }
   cam.busy = false;
 }
+function camErr(err) {
+  const n = err?.name || '';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Kamera-Zugriff nicht erlaubt. iPhone: Einstellungen → Safari → Kamera → „Erlauben“ (bzw. beim Hinweis „Erlauben“ tippen). Oder „Foto wählen“ nutzen.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Keine Kamera gefunden. Nutze „Foto wählen“.';
+  if (n === 'NotReadableError') return 'Kamera wird gerade von einer anderen App benutzt. Andere App schließen und nochmal versuchen.';
+  if (n === 'Timeout') return 'Kamera startet nicht. App schließen, neu öffnen und nochmal versuchen – oder „Foto wählen“ nutzen.';
+  return 'Kamera konnte nicht gestartet werden' + (n ? ` (${n})` : '') + '. Nutze „Foto wählen“.';
+}
 $('camBtn').onclick = async () => {
-  if (!navigator.mediaDevices?.getUserMedia) { $('scanFile').click(); return; }
+  if (cam.stream || !$('cam').hidden) return;
+  lastThumb = '';
+  if (!navigator.mediaDevices?.getUserMedia) { scanSay('Dieser Browser erlaubt keinen Live-Kamera-Zugriff. Öffne die App in Safari bzw. Chrome – oder nutze „Foto wählen“ (dort kannst du auch ein Foto aufnehmen).'); return; }
+  // Ansicht sofort zeigen, damit man sieht, dass etwas passiert
+  $('cam').hidden = false; document.body.style.overflow = 'hidden';
+  $('camHint').textContent = 'Starte Kamera …'; scanSay('<span class="spin"></span>Starte Kamera …');
   try {
-    lastThumb = ''; scanSay('<span class="spin"></span>Starte Kamera …');
-    const [stream] = await Promise.all([navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }), hashDb()]);
+    const timeout = new Promise((_, rej) => setTimeout(() => rej({ name: 'Timeout' }), 15000));
+    const getCam = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+      .catch(e => e?.name === 'OverconstrainedError' ? navigator.mediaDevices.getUserMedia({ video: true, audio: false }) : Promise.reject(e));
+    const stream = await Promise.race([getCam(), timeout]);
     cam.stream = stream; cam.last = null; cam.same = 0;
-    const v = $('camVid'); v.srcObject = stream; $('cam').hidden = false; document.body.style.overflow = 'hidden';
+    if ($('cam').hidden) { camStop(); return; } // inzwischen abgebrochen
+    const v = $('camVid'); v.srcObject = stream;
     await v.play().catch(() => {});
+    $('camHint').textContent = 'Lade Kartendaten …';
+    await Promise.race([hashDb(), timeout]);
+    if ($('cam').hidden) return;
     $('camHint').textContent = 'Karte in den Rahmen halten';
     scanSay('Kamera läuft …');
     cam.timer = setInterval(camTick, 450);
   } catch (err) {
     console.error(err); camStop();
-    scanSay('Kein Kamerazugriff. Erlaube die Kamera in den Einstellungen – oder nutze „Foto wählen“.');
+    scanSay(camErr(err));
   }
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden && cam.stream) camStop(); });
