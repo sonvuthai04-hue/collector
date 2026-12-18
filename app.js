@@ -84,11 +84,35 @@ function setLogo(id, own, name, cls = '') {
 }
 let IMGS = load('kb2-imgs', {});
 const imgQueue = []; let imgBusy = 0;
+// Dieselbe Karte in einer anderen Sprache finden, wenn die IDs verschieden sind (Japanisch ↔ Englisch):
+// gleiches Pokémon (Pokédex-Nr.) + gleicher Zeichner, bei mehreren die gleiche Seltenheit
+async function twin(from, cardId, to) {
+  const c = await getCard(from, cardId);
+  if (!c?.illustrator || c.category !== 'Pokemon') return null;
+  let dexId = c.dexId?.[0];
+  // neue Karten haben oft keine Pokédex-Nr. → bei einer älteren Karte mit gleichem Namen nachsehen
+  if (!dexId) {
+    const same = await api(`${from}/cards?name=eq:${encodeURIComponent(c.name)}`).catch(() => []);
+    for (const x of (Array.isArray(same) ? same : []).slice(0, 4)) { const d = await getCard(from, x.id).catch(() => null); if (d?.dexId?.[0]) { dexId = d.dexId[0]; break; } }
+  }
+  if (!dexId) return null;
+  const [byIll, byDex] = await Promise.all([api(`${to}/cards?illustrator=eq:${encodeURIComponent(c.illustrator)}`), api(`${to}/cards?dexId=eq:${dexId}`)]);
+  const dl = Array.isArray(byDex) ? byDex : [], ids = new Set(dl.map(x => x.id)), names = new Set(dl.map(x => x.name));
+  const pool = (Array.isArray(byIll) ? byIll : []).filter(x => ids.has(x.id) || names.has(x.name));
+  if (!pool.length) return null;
+  const det = (await Promise.all(pool.slice(0, 8).map(x => getCard(to, x.id).catch(() => null)))).filter(Boolean);
+  const same = det.filter(d => d.rarity === c.rarity);
+  return (same.length ? same : det).sort((a, b) => !!b.image - !!a.image)[0] || null;
+}
 async function altImg(lang, cardId) {
   // gefundene Bilder bleiben gemerkt; „kein Bild“ wird nach 3 Tagen erneut geprüft
   if (IMGS[cardId] || (cardId in IMGS && Date.now() - (IMGS['~' + cardId] || 0) < 3 * 864e5)) return IMGS[cardId];
   let u = '';
-  for (const l of [...new Set([lang, ...ALT])].filter(l => l !== 'ja')) {
+  if (lang === 'ja') {
+    // japanische Karten haben eigene IDs → Bild der gleichen Karte aus dem englischen Set (gleiches Pokémon, gleicher Zeichner)
+    const c = await getCard('ja', cardId).catch(() => null);
+    u = c?.image || (await twin('ja', cardId, 'en').catch(() => null))?.image || '';
+  } else for (const l of [...new Set([lang, ...ALT])].filter(l => l !== 'ja')) {
     const c = await getCard(l, cardId).catch(() => null);
     if (c?.image) { u = c.image; break; }
   }
@@ -152,7 +176,7 @@ document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { kindF = b
 function tile(c, { miss = false, q = 0 } = {}) {
   const s = kindOf(c) === 'sealed';
   const src = s ? '' : img(c.img || IMGS[c.cardId]);
-  const need = !s && !src && c.cardId && c.lang !== 'ja';
+  const need = !s && !src && c.cardId;
   return `<button class="pc ${miss ? 'miss' : ''}" data-open="${esc(c.id)}" data-lang="${esc(c.lang || '')}" data-card="${esc(c.cardId || '')}">
    <div class="art"${need ? ` data-need="${esc(c.cardId)}" data-lang="${esc(c.lang)}"` : ''}>${s ? BOX : `<span class="ph">${esc(c.name)}</span>`}${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy" onerror="this.remove()">` : ''}
     ${c.lang ? `<span class="tag l">${esc(c.lang.toUpperCase())}</span>` : ''}${(q || +c.qty) > 1 ? `<span class="tag q">×${q || +c.qty}</span>` : ''}</div>
@@ -351,8 +375,8 @@ $('scanBtn').onclick = () => $('scanFile').click();
 let HDB = null;
 async function hashDb() {
   if (HDB) return HDB;
-  if (!window.CardHash) await loadScript('cardhash.js?v=6');
-  const [ids, bin] = await Promise.all([fetch('data/hashes.json?v=1').then(r => r.json()), fetch('data/hashes.bin?v=1').then(r => r.arrayBuffer())]);
+  if (!window.CardHash) await loadScript('cardhash.js?v=7');
+  const [ids, bin] = await Promise.all([fetch('data/hashes.json?v=2').then(r => r.json()), fetch('data/hashes.bin?v=2').then(r => r.arrayBuffer())]);
   return (HDB = { ids, db: new Uint32Array(bin) });
 }
 // Bild schrittweise verkleinern (sauberer als ein großer Sprung) und Pixel holen
@@ -374,6 +398,16 @@ function topHits(best, n = 30) {
   const r = []; for (let i = 0; i < best.length; i++) if (best[i] < 40) r.push(i);
   return r.sort((a, b) => best[a] - best[b]).slice(0, n).map(i => ({ id: HDB.ids[i], d: best[i] }));
 }
+// Treffer an die Sprache anpassen: japanische Bilder haben eigene IDs („ja:M6-079“)
+async function langHits(hits, lang) {
+  if (lang !== 'ja') return hits.filter(h => !h.id.startsWith('ja:'));
+  const out = [], seen = new Set();
+  for (const h of hits.slice(0, 10)) {
+    let id = h.id.startsWith('ja:') ? h.id.slice(3) : (await twin('en', h.id, 'ja').catch(() => null))?.id;
+    if (id && !seen.has(id)) { seen.add(id); out.push({ id, d: h.d }); }
+  }
+  return out;
+}
 const numOf = id => parseInt(id.slice(id.lastIndexOf('-') + 1).replace(/^\D+/, ''), 10);
 // Bild (Foto oder Kamerabild) erkennen. hint = Kamerarahmen (relativ), sonst ganze Fläche.
 async function scanImage(src, sw, sh, lang, say, hint) {
@@ -381,7 +415,7 @@ async function scanImage(src, sw, sh, lang, say, hint) {
   const { db } = await hashDb();
   const small = shrink(src, sw, sh, 480), k = small.width / sw;
   const { best, box } = CardHash.search(db, pixelsOf(small), small.width, small.height, hint);
-  const hits = topHits(best);
+  const hits = await langHits(topHits(best), lang);
   // Karte für die Texterkennung ausschneiden (etwas Rand dazu)
   let cardImg = src, cw = sw, ch = sh;
   if (box) { const [x, y, w, h] = box.map(v => v / k), m = .04; const cx = Math.max(0, x - w * m), cy = Math.max(0, y - h * m); cardImg = shrink(src, sw, sh, 1600, [cx, cy, Math.min(sw - cx, w * (1 + 2 * m)), Math.min(sh - cy, h * (1 + 2 * m))]); cw = cardImg.width; ch = cardImg.height; }
@@ -603,7 +637,7 @@ async function openCard(lang, cardId, item) {
   try { [card, en] = await Promise.all([getCard(lang, cardId), lang === 'en' || lang === 'ja' ? null : getCard('en', cardId).catch(() => null)]); } catch (e) { }
   if (lang === 'en') en = card;
   if (!card && !item) { body.innerHTML = '<div><p>Karte konnte nicht geladen werden.</p><button class="ghost" id="dClose">Schließen</button></div>'; $('dClose').onclick = () => $('dlg').close(); return; }
-  const bigSrc = card?.image || en?.image || item?.img || (lang !== 'ja' ? await altImg(lang, cardId) : '');
+  const bigSrc = card?.image || en?.image || item?.img || await altImg(lang, cardId);
   const name = card?.name || item.name, setName = card?.set?.name || item?.setName || '';
   const mine = owned(lang, cardId);
   const p = cmPrice(card);

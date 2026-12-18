@@ -4,7 +4,7 @@ Private Sammel-App für Pokémon-Karten und Sealed-Produkte.
 
 - Kartendaten, Bilder und Cardmarket-Preise: [TCGdex](https://tcgdex.dev) (freie API)
 - Speicherung: nur im Browser des Geräts (localStorage) – Sicherung über „Einstellungen → Sicherung herunterladen“
-- Karten-Scan: Bild-Abgleich (Fingerabdruck jedes Kartenbilds, `cardhash.js` + `data/hashes.*`), läuft auf dem Gerät. Neu erzeugen nach neuen Sets: `node tools/build-hashes.js`
+- Karten-Scan: Bild-Abgleich (Fingerabdruck jedes Kartenbilds, inkl. japanischer, `cardhash.js` + `data/hashes.*`), läuft auf dem Gerät. Neu erzeugen nach neuen Sets: `node tools/build-hashes.js`
 - Rückfall: Texterkennung mit [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0), Dateien in `vendor/tesseract`
 - Kein Build: einfach die Dateien ausliefern (z. B. GitHub Pages)
 
