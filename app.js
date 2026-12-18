@@ -947,6 +947,16 @@ $('imp').onchange = async e => {
   e.target.value = '';
 };
 
+// Seite hinter offenem Fenster festhalten (iPhone scrollt sonst die Seite mit)
+let lockY = 0;
+function lockPage(on) {
+  const b = document.body;
+  if (on && !b.classList.contains('locked')) { lockY = scrollY; b.style.top = -lockY + 'px'; b.classList.add('locked'); }
+  else if (!on && b.classList.contains('locked')) { b.classList.remove('locked'); b.style.top = ''; scrollTo(0, lockY); }
+}
+new MutationObserver(() => lockPage($('dlg').open)).observe($('dlg'), { attributes: true, attributeFilter: ['open'] });
+$('dlg').addEventListener('close', () => lockPage(false));
+
 // ---------- Start ----------
 render();
 new MutationObserver(() => { hydrate(document.body); hydratePhotos(document.body); }).observe(document.querySelector('main'), { childList: true, subtree: true });

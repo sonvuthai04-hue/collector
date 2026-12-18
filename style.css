@@ -207,3 +207,8 @@ dialog::backdrop{background:rgba(0,0,0,.8)}
 .chg{font-weight:600;font-variant-numeric:tabular-nums}.chg.up{color:var(--acc)}.chg.down{color:var(--neg)}
 .ranges{margin:12px 0 4px;width:100%;display:flex}.ranges button{flex:1;padding:0 8px;min-height:38px}
 .chartbox{grid-column:1/-1}
+
+/* offenes Fenster: nur das Fenster scrollt */
+body.locked{position:fixed;left:0;right:0;width:100%;overflow:hidden}
+dialog{overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+dialog::backdrop{touch-action:none}
