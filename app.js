@@ -347,15 +347,165 @@ function nameScore(cardName, text) {
   return 0;
 }
 $('scanBtn').onclick = () => $('scanFile').click();
+// ---------- Bild-Abgleich: Foto wird mit den Fingerabdrücken aller Kartenbilder verglichen (auf dem Gerät) ----------
+let HDB = null;
+async function hashDb() {
+  if (HDB) return HDB;
+  if (!window.CardHash) await loadScript('cardhash.js');
+  const [ids, bin] = await Promise.all([fetch('data/hashes.json').then(r => r.json()), fetch('data/hashes.bin').then(r => r.arrayBuffer())]);
+  return (HDB = { ids, db: new Uint32Array(bin) });
+}
+// Bild schrittweise verkleinern (sauberer als ein großer Sprung) und Pixel holen
+function shrink(src, sw, sh, max, crop) {
+  let [x, y, w, h] = crop || [0, 0, sw, sh], cur = src;
+  let s = Math.min(1, max / Math.max(w, h));
+  while (true) {
+    const step = Math.max(s, .5), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * step)); c.height = Math.max(1, Math.round(h * step));
+    const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high';
+    g.drawImage(cur, x, y, w, h, 0, 0, c.width, c.height);
+    cur = c; x = 0; y = 0; w = c.width; h = c.height; s /= step;
+    if (s >= .999) return c;
+  }
+}
+function pixelsOf(c) { return c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data; }
+// Beste Treffer: [{ id, d }] sortiert, kleiner Abstand = ähnlicher
+function topHits(best, n = 30) {
+  const r = []; for (let i = 0; i < best.length; i++) if (best[i] < 40) r.push(i);
+  return r.sort((a, b) => best[a] - best[b]).slice(0, n).map(i => ({ id: HDB.ids[i], d: best[i] }));
+}
+const numOf = id => parseInt(id.slice(id.lastIndexOf('-') + 1).replace(/^\D+/, ''), 10);
+// Bild (Foto oder Kamerabild) erkennen. hint = Kamerarahmen (relativ), sonst ganze Fläche.
+async function scanImage(src, sw, sh, lang, say, hint) {
+  say('<span class="spin"></span>Erkenne Karte …');
+  const { db } = await hashDb();
+  const small = shrink(src, sw, sh, 480), k = small.width / sw;
+  const { best, box } = CardHash.search(db, pixelsOf(small), small.width, small.height, hint);
+  const hits = topHits(best);
+  // Karte für die Texterkennung ausschneiden (etwas Rand dazu)
+  let cardImg = src, cw = sw, ch = sh;
+  if (box) { const [x, y, w, h] = box.map(v => v / k), m = .04; const cx = Math.max(0, x - w * m), cy = Math.max(0, y - h * m); cardImg = shrink(src, sw, sh, 1600, [cx, cy, Math.min(sw - cx, w * (1 + 2 * m)), Math.min(sh - cy, h * (1 + 2 * m))]); cw = cardImg.width; ch = cardImg.height; }
+  const d0 = hits[0]?.d ?? 99, gap = (hits[1]?.d ?? 99) - d0;
+  // Eindeutig: sehr ähnlich und klar besser als die nächste Karte
+  if (d0 <= 24 && gap >= 6) return showHits(lang, hits, say, hits[0].id);
+  // Sonst die Kartennummer lesen und damit entscheiden (z. B. gleiche Grafik in mehreren Sets)
+  if (d0 <= 36) {
+    say('<span class="spin"></span>Mehrere ähnliche Karten – lese die Nummer …');
+    const nums = await readNums(cardImg, lang).catch(() => []);
+    const near = hits.filter(h => h.d <= d0 + 8);
+    const pick = near.find(h => nums.some(([nr]) => nr === numOf(h.id)));
+    if (pick) return showHits(lang, [pick, ...hits.filter(h => h !== pick)], say, pick.id);
+    if (d0 <= 28) return showHits(lang, hits, say, null);
+  }
+  // Bild-Abgleich unsicher → Texterkennung (Name + Nummer), Bild-Treffer als Bonus
+  return ocrScan(cardImg, cw, ch, lang, say, hits);
+}
+async function showHits(lang, hits, say, sureId) {
+  const list = hits.slice(0, 12);
+  const cards = await Promise.all(list.map(h => getCard(lang, h.id).catch(() => getCard('en', h.id).catch(() => null))));
+  const sets = await getSets(lang).catch(() => []);
+  const setIdx = {}; sets.forEach(s => setIdx[s.id] = s.name);
+  const ok = cards.map((c, i) => c && { ...c, _id: list[i].id }).filter(Boolean);
+  if (!ok.length) { say('Keine Karte erkannt. Tipp: Karte formatfüllend und gerade fotografieren – oder Namen oben eintippen.'); return; }
+  const best = ok.find(c => c._id === sureId);
+  say(best ? `Erkannt: <b>${esc(best.name)}</b> (${esc(best.set?.name || setIdx[best.set?.id] || '')}). Prüfe die Karte und tippe auf „Zur Sammlung“.` : `Ähnliche Karten gefunden – tippe auf die richtige.`);
+  $('sRes').innerHTML = ok.map(c => { const o = owned(lang, c._id); return tile({ id: '', name: c.name, img: c.image, localId: (c.set?.name || setIdx[c.set?.id] || '') + ' ' + c.localId, lang, cardId: c._id, price: o[0]?.price }, { q: count(o) }); }).join('');
+  if (best) { navigator.vibrate?.(60); openCard(lang, best._id); }
+}
+// Kartennummer(n) unten auf der Karte lesen → [[nr, gesamt], …]
+async function readNums(bmp, lang) {
+  const w = await getWorker('eng');
+  const offs = new Set((await getSets(lang)).map(s => s.cardCount?.official).filter(Boolean));
+  await w.setParameters({ tessedit_char_whitelist: '0123456789/', tessedit_pageseg_mode: '11' });
+  const hits = {};
+  for (const x of [0, .45]) {
+    for (let y = .82; y <= .96; y += .02) {
+      const t = (await w.recognize(prep(bmp, [x, y, .55, .07], 2400, 4))).data.text;
+      for (const mm of t.matchAll(new RegExp(NUM.source, 'g'))) { const nr = parseInt(mm[1], 10), off = parseInt(mm[2], 10); if (nr > 0 && offs.has(off)) { const k = nr + '/' + off; hits[k] = (hits[k] || 0) + 1; } }
+    }
+    if (Object.keys(hits).length) break;
+  }
+  return Object.entries(hits).sort((a, b) => b[1] - a[1]).map(([k]) => k.split('/').map(Number));
+}
+let lastThumb = '';
+const scanSay = t => $('sNote').innerHTML = `<span class="scanprev">${lastThumb ? `<img src="${lastThumb}" alt="">` : ''}<span>${t}</span></span>`;
 $('scanFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  const lang = $('sLang').value;
-  const note = $('sNote'); $('sRes').innerHTML = '';
-  const thumb = URL.createObjectURL(f);
-  const say = t => note.innerHTML = `<span class="scanprev"><img src="${thumb}" alt=""><span>${t}</span></span>`;
+  const lang = $('sLang').value; $('sRes').innerHTML = '';
+  lastThumb = URL.createObjectURL(f);
   try {
+    scanSay('<span class="spin"></span>Lade Foto …');
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    await scanImage(bmp, bmp.width, bmp.height, lang, scanSay);
+  } catch (err) { console.error(err); scanSay('Scan fehlgeschlagen. Bitte nochmal versuchen oder den Namen eintippen.'); }
+};
+// ---------- Live-Kamera mit Rahmen ----------
+const cam = { stream: null, timer: 0, busy: false, last: null, same: 0 };
+// Rahmen (Bildschirm) → Ausschnitt im Videobild (relativ, mit etwas Rand)
+function camHint() {
+  const v = $('camVid'), r = v.getBoundingClientRect(), f = $('camFrame').getBoundingClientRect();
+  const vw = v.videoWidth, vh = v.videoHeight, s = Math.max(r.width / vw, r.height / vh);
+  const ox = (r.width - vw * s) / 2, oy = (r.height - vh * s) / 2, m = .06;
+  const x = (f.left - r.left - ox) / s, y = (f.top - r.top - oy) / s, w = f.width / s, h = f.height / s;
+  const x0 = Math.max(0, x - w * m), y0 = Math.max(0, y - h * m), x1 = Math.min(vw, x + w * (1 + m)), y1 = Math.min(vh, y + h * (1 + m));
+  return [x0 / vw, y0 / vh, (x1 - x0) / vw, (y1 - y0) / vh];
+}
+function camStop() {
+  clearInterval(cam.timer); cam.timer = 0;
+  cam.stream?.getTracks().forEach(t => t.stop()); cam.stream = null;
+  $('cam').hidden = true; document.body.style.overflow = '';
+}
+function camFrame() {
+  const v = $('camVid'), c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0); return c;
+}
+async function camFinish() {
+  const v = $('camVid'); if (!v.videoWidth) return;
+  const hint = camHint(), still = camFrame(); camStop();
+  lastThumb = shrink(still, still.width, still.height, 300, hint.map((t, i) => t * (i % 2 ? still.height : still.width))).toDataURL('image/jpeg', .7);
+  $('sRes').innerHTML = '';
+  try { await scanImage(still, still.width, still.height, $('sLang').value, scanSay, hint); }
+  catch (err) { console.error(err); scanSay('Scan fehlgeschlagen. Bitte nochmal versuchen oder den Namen eintippen.'); }
+}
+async function camTick() {
+  const v = $('camVid'); if (cam.busy || !v.videoWidth || $('cam').hidden) return;
+  cam.busy = true;
+  try {
+    const hint = camHint(), [hx, hy, hw, hh] = hint;
+    const small = shrink(v, v.videoWidth, v.videoHeight, 420, [hx * v.videoWidth, hy * v.videoHeight, hw * v.videoWidth, hh * v.videoHeight]);
+    const { best } = CardHash.search(HDB.db, pixelsOf(small), small.width, small.height, [0, 0, 1, 1]);
+    const hits = topHits(best, 3), d0 = hits[0]?.d ?? 99;
+    $('camFrame').classList.toggle('ok', d0 <= 22);
+    if (d0 <= 22 && hits[0].id === cam.last) cam.same++; else { cam.same = 0; cam.last = hits[0]?.id; }
+    $('camHint').textContent = d0 <= 22 ? 'Erkannt – kurz stillhalten …' : 'Karte in den Rahmen halten';
+    // zweimal hintereinander dieselbe Karte → fertig
+    if (cam.same >= 1) await camFinish();
+  } catch (e) { console.error(e); }
+  cam.busy = false;
+}
+$('camBtn').onclick = async () => {
+  if (!navigator.mediaDevices?.getUserMedia) { $('scanFile').click(); return; }
+  try {
+    lastThumb = ''; scanSay('<span class="spin"></span>Starte Kamera …');
+    const [stream] = await Promise.all([navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }), hashDb()]);
+    cam.stream = stream; cam.last = null; cam.same = 0;
+    const v = $('camVid'); v.srcObject = stream; $('cam').hidden = false; document.body.style.overflow = 'hidden';
+    await v.play().catch(() => {});
+    $('camHint').textContent = 'Karte in den Rahmen halten';
+    scanSay('Kamera läuft …');
+    cam.timer = setInterval(camTick, 450);
+  } catch (err) {
+    console.error(err); camStop();
+    scanSay('Kein Kamerazugriff. Erlaube die Kamera in den Einstellungen – oder nutze „Foto wählen“.');
+  }
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden && cam.stream) camStop(); });
+$('camClose').onclick = () => { camStop(); scanSay('Scan abgebrochen.'); };
+$('camShot').onclick = () => camFinish();
+// Texterkennung (Name + Nummer) – Rückfall, wenn der Bild-Abgleich unsicher ist
+async function ocrScan(bmp, bw, bh, lang, say, imgHits = []) {
     say('<span class="spin"></span>Lade Texterkennung … (beim ersten Mal ein paar Sekunden)');
-    const [w, bmp] = await Promise.all([getWorker('eng'), createImageBitmap(f, { imageOrientation: 'from-image' })]);
+    const w = await getWorker('eng');
     say('<span class="spin"></span>Lese Karte …');
     const sets = await getSets(lang);
     const setIdx0 = {}; sets.forEach((s, i) => setIdx0[s.id] = i);
@@ -401,13 +551,15 @@ $('scanFile').onchange = async e => {
       }
       return [];
     }
-    if (!cands.length) { say('Keine Karte erkannt. Tipp: näher ran, ohne Spiegelung, Nummer unten scharf – oder Namen oben eintippen.'); return; }
+    if (!cands.length) { if (imgHits.length) return showHits(lang, imgHits, say, null); say('Keine Karte erkannt. Tipp: näher ran, ohne Spiegelung, Nummer unten scharf – oder Namen oben eintippen.'); return; }
     const seen = new Set(); cands = cands.filter(c => !seen.has(c.id) && seen.add(c.id));
     cands.forEach(c => c._s = c._s ?? nameScore(c.name, full));
     // Bonus, wenn eine (teilweise) gelesene Nummer zur Karte passt, z. B. „6/132“ bei Karte 086/132
     const offOf = {}; sets.forEach(s => offOf[s.id] = s.cardCount?.official);
     cands.forEach(c => { const sid = c.set?.id || c.id.slice(0, c.id.lastIndexOf('-')), ln = String(parseInt(c.localId, 10));
       if (Object.keys(hits).some(k => { const [nr, off] = k.split('/'); return +off === offOf[sid] && ln.endsWith(nr); })) c._s += .3; });
+    const hd = {}; imgHits.forEach(h => hd[h.id] = h.d);
+    cands.forEach(c => { if (hd[c.id] != null) c._s += hd[c.id] <= 30 ? .5 : .25; });
     cands.sort((a, b) => b._s - a._s || (setIdx0[a.set?.id] ?? 999) - (setIdx0[b.set?.id] ?? 999));
     const setIdx = {}; sets.forEach(s => setIdx[s.id] = s.name);
     const sid = c => c.set?.id || c.id.slice(0, c.id.lastIndexOf('-'));
@@ -415,8 +567,7 @@ $('scanFile').onchange = async e => {
     say(sure ? `Erkannt: <b>${esc(best.name)}</b> (${esc(setIdx[sid(best)] || '')}). Prüfe die Karte und tippe auf „Zur Sammlung“.` : `${cands.length} mögliche Karten – tippe auf die richtige.`);
     $('sRes').innerHTML = cands.slice(0, 40).map(c => { const o = owned(lang, c.id); return tile({ id: '', name: c.name, img: c.image, localId: (setIdx[sid(c)] || '') + ' ' + c.localId, lang, cardId: c.id, price: o[0]?.price }, { q: count(o) }); }).join('');
     if (sure) openCard(lang, best.id);
-  } catch (err) { console.error(err); say('Scan fehlgeschlagen. Bitte nochmal versuchen oder den Namen eintippen.'); }
-};
+}
 
 // ---------- Karten-Dialog ----------
 document.addEventListener('click', e => {

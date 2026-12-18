@@ -75,9 +75,9 @@
    <button type="submit">Suchen</button>
   </form>
   <div class="scanbox">
-   <div><b>Karte scannen</b><span class="note">Karte flach hinlegen, von oben fotografieren, Nummer unten (z. B. 125/197) gut lesbar. Die Sprache oben auswählen.</span></div>
-   <button class="sun" id="scanBtn" type="button">Foto aufnehmen</button>
-   <input type="file" id="scanFile" accept="image/*" capture="environment" hidden>
+   <div><b>Karte scannen</b><span class="note">Kamera auf die Karte halten – sie wird am Bild erkannt. Gerade von vorne, wenig Spiegelung. Sprache oben auswählen.</span></div>
+   <div class="scanbtns"><button class="sun" id="camBtn" type="button">Kamera-Scan</button><button class="ghost" id="scanBtn" type="button">Foto wählen</button></div>
+   <input type="file" id="scanFile" accept="image/*" hidden>
   </div>
   <p class="note" id="sNote">Oder Name in der Sprache der Karte eingeben (deutsch: „Glurak“, englisch: „Charizard“). Tippe dann auf die Karte, um sie hinzuzufügen.</p>
   <div id="sRes" class="grid"></div>
@@ -134,6 +134,12 @@
  </section>
 </main>
 
+<div id="cam" hidden>
+ <video id="camVid" playsinline muted autoplay></video>
+ <div class="camframe" id="camFrame"><i></i><i></i><i></i><i></i></div>
+ <p class="camhint" id="camHint">Karte in den Rahmen halten</p>
+ <div class="cambar"><button class="ghost" id="camClose" type="button">Abbrechen</button><button class="sun" id="camShot" type="button">Auslösen</button></div>
+</div>
 <dialog id="dlg"><div class="dlg" id="dlgBody"></div></dialog>
 <div id="toast" class="toast" hidden></div>
 <script src="app.js"></script>
