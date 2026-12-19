@@ -45,7 +45,9 @@ h1{font-size:34px;line-height:1.05;margin:8px 0 0}
 #cam.mirror{transform:scaleX(-1)}
 #stage>*:not(#cam){z-index:2}#cam{z-index:0}
 #box{position:absolute;left:0;right:0;top:0;padding-top:calc(env(safe-area-inset-top) + 60px);height:var(--bh,42%);overflow:hidden;background:rgba(0,0,0,var(--op,.55));
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 14%,#000 80%,transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 14%,#000 80%,transparent 100%)}
+  }
+#box::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22%;background:linear-gradient(transparent,rgba(0,0,0,calc(var(--op,.55) + .3)));pointer-events:none}
+#stage.textonly #box::after{background:linear-gradient(transparent,#000)}
 #stage.textonly #box{height:100%;background:#000}
 #roll{padding:30% 22px 120%;font-weight:700;line-height:1.35;font-size:var(--fs,32px);will-change:transform;white-space:pre-wrap;overflow-wrap:anywhere}
 #roll.flip{transform-origin:center}
@@ -139,6 +141,7 @@ h1{font-size:34px;line-height:1.05;margin:8px 0 0}
     <label>Text spiegeln (für Spiegel-Prompter) <input type="checkbox" id="sMirror"></label>
     <label>Text startet erst mit Aufnahme <input type="checkbox" id="sSync"></label>
     <label>Frontkamera gespiegelt speichern (wie Vorschau) <input type="checkbox" id="sRecMir"></label>
+    <p class="hint">Aus = Video kommt direkt von der Kamera (höchste Qualität, aber seitenverkehrt zur Vorschau).</p>
     <button id="toTop">Text an den Anfang</button>
     <button class="primary" id="setOk">Fertig</button>
   </div>
@@ -242,9 +245,10 @@ async function startCam() {
   $('msg').style.display = 'none';
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: cfg.facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      video: { facingMode: cfg.facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } },
       audio: { echoCancellation: true, noiseSuppression: true }
     });
+    for (const t of stream.getVideoTracks()) try { t.contentHint = 'detail'; } catch {}
     cam.srcObject = stream; await cam.play().catch(() => {});
   } catch (err) {
     stream = null;
@@ -342,7 +346,8 @@ async function startRec() {
   $('rec').disabled = false;
   mime = pickMime(); chunks = [];
   const src = recSource();
-  rec = new MediaRecorder(src, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : undefined);
+  recRes = cam.videoWidth + '×' + cam.videoHeight;
+  rec = new MediaRecorder(src, Object.assign({ videoBitsPerSecond: 12e6, audioBitsPerSecond: 128e3 }, mime ? { mimeType: mime } : {}));
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.onstop = finish;
   rec.start(1000);
@@ -354,22 +359,30 @@ async function startRec() {
 }
 let dropNext = false;
 // Gespiegelte Aufnahme: Kamerabild seitenverkehrt auf ein Canvas zeichnen und das aufnehmen
-let mirrorRun = false;
+let mirrorRun = false, recRes = '';
 function recSource() {
   if (cfg.facing !== 'user' || !cfg.recMirror || !HTMLCanvasElement.prototype.captureStream) return stream;
   const w = cam.videoWidth, h = cam.videoHeight;
   if (!w || !h) return stream;
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d');
+  const ctx = cv.getContext('2d', { alpha: false });
   ctx.translate(w, 0); ctx.scale(-1, 1);
+  ctx.imageSmoothingEnabled = false;
+  const rvfc = !!cam.requestVideoFrameCallback;
+  const CT = window.CanvasCaptureMediaStreamTrack;
+  // Mit requestVideoFrameCallback + requestFrame: genau ein Aufnahmebild je echtem Kamerabild
+  const manual = rvfc && !!CT && typeof CT.prototype.requestFrame === 'function';
+  const out = cv.captureStream(manual ? 0 : 30);
+  const vt = out.getVideoTracks()[0];
+  try { vt.contentHint = 'detail'; } catch {}
   mirrorRun = true;
   const paint = () => {
     if (!mirrorRun) return;
     ctx.drawImage(cam, 0, 0, w, h);
-    cam.requestVideoFrameCallback ? cam.requestVideoFrameCallback(paint) : requestAnimationFrame(paint);
+    if (manual) vt.requestFrame();
+    rvfc ? cam.requestVideoFrameCallback(paint) : requestAnimationFrame(paint);
   };
   paint();
-  const out = cv.captureStream(30);
   for (const t of stream.getAudioTracks()) out.addTrack(t);
   return out;
 }
@@ -389,7 +402,7 @@ function finish() {
   if (blobUrl) URL.revokeObjectURL(blobUrl);
   blobUrl = URL.createObjectURL(lastBlob);
   $('clip').src = blobUrl;
-  $('clipInfo').textContent = `Länge ${fmt((Date.now() - recStart) / 1000)} · ${(lastBlob.size / 1048576).toFixed(1)} MB · ${type.includes('mp4') ? 'MP4' : 'WebM'}`;
+  $('clipInfo').textContent = `Länge ${fmt((Date.now() - recStart) / 1000)} · ${recRes} · ${(lastBlob.size / 1048576).toFixed(1)} MB · ${type.includes('mp4') ? 'MP4' : 'WebM'}`;
   $('revSheet').classList.add('on');
 }
 $('rec').addEventListener('click', () => {
