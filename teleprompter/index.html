@@ -58,10 +58,10 @@ h1{font-size:34px;line-height:1.05;margin:8px 0 0}
 .grp{display:flex;gap:6px;align-items:center}
 .grp.r{justify-content:flex-end}
 .val{font-size:13px;color:#ddd;min-width:34px;text-align:center}
-#rec{width:76px;height:76px;border-radius:50%;border:4px solid #fff;background:transparent;padding:0;display:flex;align-items:center;justify-content:center}
-#rec i{display:block;width:58px;height:58px;border-radius:50%;background:var(--red);transition:all .2s}
-#rec.on i{width:30px;height:30px;border-radius:8px}
-#rec.play i{background:#fff;width:0;height:0;border-radius:0;background:none;border-left:26px solid #fff;border-top:16px solid transparent;border-bottom:16px solid transparent;margin-left:8px}
+#rec{-webkit-appearance:none;appearance:none;flex:none;box-sizing:border-box;width:76px;height:76px;min-width:76px;max-width:76px;min-height:76px;aspect-ratio:1;border-radius:50%;border:4px solid #fff;background:transparent;padding:0;display:flex;align-items:center;justify-content:center}
+#rec i{display:block;flex:none;aspect-ratio:1;width:58px;height:58px;border-radius:50%;background:var(--red);transition:all .2s}
+#rec.on i{aspect-ratio:auto;width:30px;height:30px;border-radius:8px}
+#rec.play i{aspect-ratio:auto;background:#fff;width:0;height:0;border-radius:0;background:none;border-left:26px solid #fff;border-top:16px solid transparent;border-bottom:16px solid transparent;margin-left:8px}
 #rec.play.on i{border:0;width:26px;height:30px;margin:0;background:linear-gradient(90deg,#fff 35%,transparent 35% 65%,#fff 65%)}
 #time{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 108px);background:var(--red);color:#fff;border-radius:8px;padding:2px 10px;font-size:15px;font-variant-numeric:tabular-nums;display:none}
 #time.on{display:block}
@@ -136,6 +136,7 @@ h1{font-size:34px;line-height:1.05;margin:8px 0 0}
     <label>Countdown vor Aufnahme <input type="checkbox" id="sCount"></label>
     <label>Text spiegeln (für Spiegel-Prompter) <input type="checkbox" id="sMirror"></label>
     <label>Text startet erst mit Aufnahme <input type="checkbox" id="sSync"></label>
+    <label>Frontkamera gespiegelt speichern (wie Vorschau) <input type="checkbox" id="sRecMir"></label>
     <button id="toTop">Text an den Anfang</button>
     <button class="primary" id="setOk">Fertig</button>
   </div>
@@ -164,7 +165,7 @@ let scripts = store.get('scripts', null);
 if (!scripts) {
   scripts = [{ id: 'demo', title: 'Beispiel: Intro Video', text: 'Hey, schön dass du da bist!\n\nIn diesem Video zeige ich dir, wie du auch mit Schichtarbeit entspannt abnehmen kannst – ohne strenge Diät und ohne Verzicht auf alles, was dir schmeckt.\n\nDenn wenn du Früh-, Spät- oder Nachtschicht arbeitest, funktionieren klassische Ernährungstipps oft einfach nicht.\n\nLass uns direkt starten.' }];
 }
-const cfg = Object.assign({ speed: 40, size: 32, box: 42, op: 55, count: true, mirror: false, sync: true, facing: 'user' }, store.get('cfg', {}));
+const cfg = Object.assign({ speed: 40, size: 32, box: 42, op: 55, count: true, mirror: false, sync: true, recMirror: true, facing: 'user' }, store.get('cfg', {}));
 let cur = null;
 
 const saveScripts = () => store.set('scripts', scripts);
@@ -216,7 +217,7 @@ function applyCfg() {
   roll.style.transform = `translateY(${-pos}px)` + (cfg.mirror ? ' scaleX(-1)' : '');
   cam.classList.toggle('mirror', cfg.facing === 'user');
   $('sSpeed').value = cfg.speed; $('sSize').value = cfg.size; $('sBox').value = cfg.box; $('sOp').value = cfg.op;
-  $('sCount').checked = cfg.count; $('sMirror').checked = cfg.mirror; $('sSync').checked = cfg.sync;
+  $('sCount').checked = cfg.count; $('sMirror').checked = cfg.mirror; $('sSync').checked = cfg.sync; $('sRecMir').checked = cfg.recMirror;
 }
 function draw() { roll.style.transform = `translateY(${-pos}px)` + (cfg.mirror ? ' scaleX(-1)' : ''); }
 function maxPos() { return Math.max(0, roll.scrollHeight - box.clientHeight * 0.55); }
@@ -310,7 +311,7 @@ $('setOk').addEventListener('click', () => $('setSheet').classList.remove('on'))
 $('toTop').addEventListener('click', () => { pos = 0; draw(); setRun(false); $('setSheet').classList.remove('on'); });
 for (const [id, k] of [['sSpeed', 'speed'], ['sSize', 'size'], ['sBox', 'box'], ['sOp', 'op']])
   $(id).addEventListener('input', e => { cfg[k] = +e.target.value; saveCfg(); applyCfg(); });
-for (const [id, k] of [['sCount', 'count'], ['sMirror', 'mirror'], ['sSync', 'sync']])
+for (const [id, k] of [['sCount', 'count'], ['sMirror', 'mirror'], ['sSync', 'sync'], ['sRecMir', 'recMirror']])
   $(id).addEventListener('change', e => { cfg[k] = e.target.checked; saveCfg(); applyCfg(); });
 
 // Countdown
@@ -338,7 +339,8 @@ async function startRec() {
   await countdown();
   $('rec').disabled = false;
   mime = pickMime(); chunks = [];
-  rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : undefined);
+  const src = recSource();
+  rec = new MediaRecorder(src, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : undefined);
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.onstop = finish;
   rec.start(1000);
@@ -349,6 +351,26 @@ async function startRec() {
   setRun(true);
 }
 let dropNext = false;
+// Gespiegelte Aufnahme: Kamerabild seitenverkehrt auf ein Canvas zeichnen und das aufnehmen
+let mirrorRun = false;
+function recSource() {
+  if (cfg.facing !== 'user' || !cfg.recMirror || !HTMLCanvasElement.prototype.captureStream) return stream;
+  const w = cam.videoWidth, h = cam.videoHeight;
+  if (!w || !h) return stream;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  ctx.translate(w, 0); ctx.scale(-1, 1);
+  mirrorRun = true;
+  const paint = () => {
+    if (!mirrorRun) return;
+    ctx.drawImage(cam, 0, 0, w, h);
+    cam.requestVideoFrameCallback ? cam.requestVideoFrameCallback(paint) : requestAnimationFrame(paint);
+  };
+  paint();
+  const out = cv.captureStream(30);
+  for (const t of stream.getAudioTracks()) out.addTrack(t);
+  return out;
+}
 function stopRec(drop) {
   dropNext = !!drop;
   clearInterval(timer); $('time').classList.remove('on');
@@ -357,6 +379,7 @@ function stopRec(drop) {
   try { rec.state !== 'inactive' && rec.stop(); } catch { finish(); }
 }
 function finish() {
+  mirrorRun = false;
   const r = rec; rec = null;
   if (dropNext || !r) { chunks = []; return; }
   const type = (r.mimeType || mime || 'video/webm').split(';')[0];
