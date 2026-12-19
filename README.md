@@ -9,3 +9,7 @@ Private Sammel-App für Pokémon-Karten und Sealed-Produkte.
 - Kein Build: einfach die Dateien ausliefern (z. B. GitHub Pages)
 
 Pokémon und alle Kartenbilder © Nintendo / Creatures / GAME FREAK / The Pokémon Company. Private, nicht-kommerzielle Nutzung.
+
+## Teleprompter (`/teleprompter/`)
+
+Eigenständige Handy-App: Skript schreiben, mit Frontkamera aufnehmen und dabei ablesen. Aufnahme bleibt auf dem Gerät („Video speichern“ → teilen/sichern). Skripte in localStorage.
